@@ -99,8 +99,8 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._send(HTTPStatus.INTERNAL_SERVER_ERROR, f"muster could not read this machine: {exc}\n".encode())
             if report is None:
                 page = render_wait(*self.server.progress())  # type: ignore[attr-defined]
-                return self._send(HTTPStatus.OK, page.encode("utf-8"), "text/html; charset=utf-8")
-            return self._send(HTTPStatus.OK, render_html(report, live=True).encode("utf-8"), "text/html; charset=utf-8")
+                return self._send(HTTPStatus.OK, page.encode("utf-8", "backslashreplace"), "text/html; charset=utf-8")
+            return self._send(HTTPStatus.OK, render_html(report, live=True).encode("utf-8", "backslashreplace"), "text/html; charset=utf-8")
         if url.path == "/report.json":
             try:
                 report = self.server.report()  # type: ignore[attr-defined]
