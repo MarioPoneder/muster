@@ -1,0 +1,2 @@
+# One line ending for every checkout. Without this, Git on Windows writes CRLF into the working tree.
+* text=auto eol=lf
