@@ -45,6 +45,7 @@ def _agent(ctx: Context, h: Harness, opts: Options, findings: list[Finding], shr
     evidence, version, basis = detect.find_install(ctx, h, opts.run_version)
     if not evidence:
         return None
+    detect.check_folders(ctx, h)        # a folder that may not be listed: the roll call names the agent as not read
     agent = Agent(id=h.id, name=h.name, vendor=h.vendor, depth=h.depth, basis=h.basis, note=h.note,
                   installed=evidence, version=version, version_basis=basis)
     parsed, agent.unread_files = detect.read_configs(ctx, h)

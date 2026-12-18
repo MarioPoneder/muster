@@ -7,6 +7,7 @@ the report. The hole used to show only with --verbose, as a note or an `info` fi
 from __future__ import annotations
 
 import json
+import os
 import sys
 import types
 from pathlib import Path
@@ -175,21 +176,26 @@ def test_one_agent_that_cannot_be_read_does_not_end_the_roll_call(tmp_path, monk
 
 @pytest.mark.skipif(not hasattr(__import__("os"), "geteuid") or __import__("os").geteuid() == 0,
                     reason="needs file modes, and a user they apply to")
-def test_a_folder_that_may_not_be_entered_is_named(tmp_path):
-    import os
-
+@pytest.mark.skipif(sys.platform == "win32" or getattr(os, "geteuid", lambda: 0)() == 0,
+                    reason="needs POSIX permissions, and root may enter any folder")
+@pytest.mark.parametrize("pathlib_of", ["this Python", "Python 3.14"])
+def test_a_folder_that_may_not_be_entered_is_named(tmp_path, monkeypatch, pathlib_of):
+    if pathlib_of == "Python 3.14":
+        # 3.14's Path.exists, is_dir and is_file follow os.path and answer False where 3.11 to 3.13 raise.
+        monkeypatch.setattr(Path, "exists", lambda self, *, follow_symlinks=True: os.path.exists(self))
+        monkeypatch.setattr(Path, "is_dir", lambda self, *, follow_symlinks=True: os.path.isdir(self))
+        monkeypatch.setattr(Path, "is_file", lambda self, *, follow_symlinks=True: os.path.isfile(self))
     home = make_home(tmp_path, "{}")
     (home / ".codex").mkdir()
     (home / ".codex" / "config.toml").write_text('model = "x"\n')
+    (home / ".codex" / "auth.json").write_text("{}")
     os.chmod(home / ".codex", 0)
     try:
         report = read(home)
     finally:
         os.chmod(home / ".codex", 0o700)
     assert [a.name for a in report.agents if a.name == "Claude Code"] == ["Claude Code"]
-    codex = [a for a in report.agents if a.name == "Codex"]
-    # Either the agent is listed with nothing known about it, or the report says it could not be read. Never neither.
-    assert codex or any(line.startswith("Codex") for line in report.incomplete)
+    assert "Codex could not be read: PermissionError" in report.incomplete
 
 
 def test_a_tool_whose_import_fails_is_not_called_missing(tmp_path, monkeypatch):
