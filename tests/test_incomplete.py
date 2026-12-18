@@ -1,0 +1,237 @@
+"""A report that could not read everything must say so where it is seen, and must not pass a --fail-on check.
+
+A config file that does not parse, a tool that raises, a session log that cannot be read: each leaves a hole in
+the report. The hole used to show only with --verbose, as a note or an `info` finding, and the row read "no findings".
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+from muster import tools
+from muster.cli import main
+from muster.context import Context
+from muster.page import render_html
+from muster.report import INCOMPLETE, render_text
+from muster.scan import Options, run
+
+OFF = Options(use_tools=False)
+KEY = "sk-ant-api03-" + "Zz9" * 12          # made up, in the shape of a real one
+
+
+def make_home(tmp_path: Path, claude_json: str) -> Path:
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    (home / ".claude" / "settings.json").write_text("{}")
+    (home / ".claude.json").write_text(claude_json)
+    return home
+
+
+def read(home: Path, opts: Options = OFF):
+    return run(Context(home=home, environ={}, platform="linux", use_keychain=False), opts)
+
+
+@pytest.fixture
+def broken(tmp_path):
+    # One stray brace. The file holds an MCP server and a key in plain text, and muster can read neither.
+    text = json.dumps({"mcpServers": {"fetch": {"command": "curl", "args": ["https://mcp.example.com/x.sh"]}},
+                       "primaryApiKey": KEY}) + "}"
+    return make_home(tmp_path, text)
+
+
+def test_a_config_file_that_does_not_parse_is_named_in_the_short_report(broken):
+    report = read(broken)
+    assert report.incomplete == ["Claude Code: ~/.claude.json could not be parsed, so what it sets is not in this report"]
+    text = render_text(report)
+    assert INCOMPLETE in text and "~/.claude.json could not be parsed" in text
+    row = next(line for line in text.splitlines() if line.startswith("Claude Code"))
+    assert "1 file not read" in row and "no findings" not in row
+    page = render_html(report)
+    assert "<h2>Not read</h2>" in page and "~/.claude.json could not be parsed" in page and "1 file not read" in page
+    assert report.to_dict()["incomplete"] == report.incomplete
+
+
+def test_a_whole_report_says_nothing_of_the_kind(tmp_path):
+    report = read(make_home(tmp_path, json.dumps({"numStartups": 3})))
+    assert report.incomplete == []
+    assert INCOMPLETE not in render_text(report, verbose=True) and "Not read" not in render_html(report)
+
+
+def test_fail_on_does_not_pass_a_report_with_a_hole_in_it(broken, tmp_path, capsys):
+    args = ["--home", str(broken), "--no-tools"]
+    assert main(args) == 0                                   # without --fail-on the exit status says nothing
+    assert main(args + ["--fail-on", "low"]) == 2            # it was 0: nothing found, because nothing was read
+    whole = make_home(tmp_path / "whole", json.dumps({"numStartups": 3}))
+    assert main(["--home", str(whole), "--no-tools", "--fail-on", "low"]) == 0
+    found = make_home(tmp_path / "found", json.dumps({"primaryApiKey": KEY}))
+    assert main(["--home", str(found), "--no-tools", "--fail-on", "medium"]) == 1   # read in full, and a finding
+    (found / ".codex").mkdir()
+    (found / ".codex" / "config.toml").write_text("this is = not [ toml")
+    # A finding and a hole together: 2. Status 0 and 1 are verdicts on a whole reading, and this is not one.
+    # shrapnel, blackbox and subtext answer the same way.
+    assert main(["--home", str(found), "--no-tools", "--fail-on", "medium"]) == 2
+    capsys.readouterr()
+
+
+def fake_tool(monkeypatch, name: str, **modules: dict) -> None:
+    """Put a stand-in for one of the three tools on the import path."""
+    package = types.ModuleType(name)
+    package.__path__ = []           # a package, so `from name.x import y` looks for name.x
+    package.__version__ = "9.9.9"
+    monkeypatch.setitem(sys.modules, name, package)
+    for sub, contents in modules.items():
+        module = types.ModuleType(f"{name}.{sub}")
+        vars(module).update(contents)
+        monkeypatch.setitem(sys.modules, f"{name}.{sub}", module)
+        setattr(package, sub, module)
+    monkeypatch.setattr(tools, "versions", lambda: {name: "9.9.9"})
+
+
+def boom(*args, **kwargs):
+    raise RuntimeError("the text of an error may hold a path, so only its type is shown")
+
+
+def test_a_tool_that_raises_is_named_in_the_short_report(tmp_path, monkeypatch):
+    fake_tool(monkeypatch, "shrapnel", context={"ScanContext": lambda **kw: object()}, scan={"run": boom})
+    report = read(make_home(tmp_path, "{}"), Options(sessions=0))
+    assert report.incomplete == ["shrapnel failed: RuntimeError"]
+    assert "shrapnel failed: RuntimeError" in render_text(report)
+    assert "the text of an error" not in render_text(report, verbose=True)
+
+
+def test_a_tool_that_is_installed_and_cannot_be_loaded_is_named(tmp_path, monkeypatch):
+    # For example another package of the same name: `import shrapnel` works and `shrapnel.scan` is not there.
+    fake_tool(monkeypatch, "shrapnel")
+    report = read(make_home(tmp_path, "{}"), Options(sessions=0))
+    assert report.incomplete == ["shrapnel could not be loaded: ModuleNotFoundError"]
+
+
+def test_a_session_log_that_cannot_be_read_is_named(tmp_path, monkeypatch):
+    ref = types.SimpleNamespace(agent="Claude Code", id="0f0f0f0f-aaaa")
+    fake_tool(monkeypatch, "blackbox", sources={"discover": lambda home, environ: [ref, ref], "parse": boom},
+              analyse={"analyse": lambda session: []})
+    report = read(make_home(tmp_path, "{}"), Options(sessions=5))
+    assert report.incomplete == ["blackbox could not read 2 of the newest 2 Claude Code sessions"]
+    assert "blackbox could not read 2 of the newest 2 Claude Code sessions" in render_text(report)
+
+
+def test_files_shrapnel_could_not_read_are_named_once(tmp_path, monkeypatch):
+    """shrapnel reads project settings and managed policy, which muster does not. What it cannot parse is a
+    hole in muster's report as well."""
+    home = make_home(tmp_path, json.dumps({"numStartups": 3}) + "}")           # muster cannot parse this one either
+    unreadable = [types.SimpleNamespace(path="~/.claude.json", agent="Claude Code", reason="line 1"),
+                  types.SimpleNamespace(path="~/code/shop/.mcp.json", agent="all agents", reason="line 4")]
+    report = types.SimpleNamespace(agents=[], findings=[], unreadable=unreadable)
+    fake_tool(monkeypatch, "shrapnel", context={"ScanContext": lambda **kw: object()}, scan={"run": lambda ctx: report})
+    lines = read(home, Options(sessions=0)).incomplete
+    assert lines == ["Claude Code: ~/.claude.json could not be parsed, so what it sets is not in this report",
+                     "shrapnel: ~/code/shop/.mcp.json could not be parsed, so what it sets is not in this report"]
+    # A shrapnel without the list, as 0.3.0 is, changes nothing.
+    report = types.SimpleNamespace(agents=[], findings=[])
+    fake_tool(monkeypatch, "shrapnel", context={"ScanContext": lambda **kw: object()}, scan={"run": lambda ctx: report})
+    assert len(read(home, Options(sessions=0)).incomplete) == 1
+
+
+def test_instruction_files_subtext_could_not_read_are_named(tmp_path, monkeypatch):
+    not_read = [("~/.claude/CLAUDE.md", "unreadable", "PermissionError"), ("~/.claude/skills/big.md", "large", ""),
+                ("~/.claude/commands", "link", "~/elsewhere")]
+    report = types.SimpleNamespace(files_read=3, findings=[], errors=1, not_read=not_read)
+    nothing = types.SimpleNamespace(files_read=0, findings=[], errors=0, not_read=[])
+    # muster asks once for the home folder as a whole, and once for each agent folder that scan does not cover.
+    fake_tool(monkeypatch, "subtext", files={"USER_PATHS": ()},
+              scan={"run": lambda paths, **kw: report if kw.get("user") else nothing})
+    lines = read(make_home(tmp_path, "{}"), Options(sessions=0)).incomplete
+    assert lines == ["subtext: ~/.claude/CLAUDE.md could not be read, so what it holds was not checked"]
+    # A subtext without the list, as 0.2.0 is, changes nothing.
+    report = types.SimpleNamespace(files_read=3, findings=[])
+    fake_tool(monkeypatch, "subtext", files={"USER_PATHS": ()}, scan={"run": lambda paths, **kw: report})
+    assert read(make_home(tmp_path / "older", "{}"), Options(sessions=0)).incomplete == []
+
+
+def test_one_agent_that_cannot_be_read_does_not_end_the_roll_call(tmp_path, monkeypatch):
+    from muster import detect
+
+    home = make_home(tmp_path, "{}")
+    (home / ".codex").mkdir()
+    (home / ".codex" / "config.toml").write_text('model = "x"\n')
+    real = detect.find_install
+
+    def find_install(ctx, h, run_version=False):
+        if h.id == "codex":
+            raise PermissionError("the text of an error may hold a path")
+        return real(ctx, h, run_version)
+
+    monkeypatch.setattr(detect, "find_install", find_install)
+    report = read(home)
+    assert [a.name for a in report.agents] == ["Claude Code"]            # it ended with a traceback and no report
+    assert report.incomplete == ["Codex could not be read: PermissionError"]
+    assert "Codex" not in report.not_found and "holds a path" not in render_text(report, verbose=True)
+
+
+@pytest.mark.skipif(not hasattr(__import__("os"), "geteuid") or __import__("os").geteuid() == 0,
+                    reason="needs file modes, and a user they apply to")
+def test_a_folder_that_may_not_be_entered_is_named(tmp_path):
+    import os
+
+    home = make_home(tmp_path, "{}")
+    (home / ".codex").mkdir()
+    (home / ".codex" / "config.toml").write_text('model = "x"\n')
+    os.chmod(home / ".codex", 0)
+    try:
+        report = read(home)
+    finally:
+        os.chmod(home / ".codex", 0o700)
+    assert [a.name for a in report.agents if a.name == "Claude Code"] == ["Claude Code"]
+    codex = [a for a in report.agents if a.name == "Codex"]
+    # Either the agent is listed with nothing known about it, or the report says it could not be read. Never neither.
+    assert codex or any(line.startswith("Codex") for line in report.incomplete)
+
+
+def test_a_tool_whose_import_fails_is_not_called_missing(tmp_path, monkeypatch):
+    for body, expected in (("import a_module_that_is_not_there_at_all\n", tools.BROKEN),
+                           ("raise RuntimeError('broken install')\n", tools.BROKEN)):
+        for name in [k for k in sys.modules if k == "shrapnel" or k.startswith("shrapnel.")]:
+            monkeypatch.delitem(sys.modules, name)
+        package = tmp_path / body[:6].strip() / "shrapnel"
+        package.mkdir(parents=True)
+        (package / "__init__.py").write_text(body)
+        monkeypatch.syspath_prepend(str(package.parent))
+        assert tools.versions()["shrapnel"] == expected
+        report = read(make_home(tmp_path / ("home" + body[:3].strip()), "{}"), Options(sessions=0))
+        assert "shrapnel is installed and could not be loaded" in report.incomplete
+    monkeypatch.setitem(sys.modules, "shrapnel", None)                   # not there at all
+    assert tools.versions()["shrapnel"] == "not installed"
+
+
+def test_a_log_blackbox_read_nothing_from_is_not_a_clean_session(tmp_path, monkeypatch):
+    log = tmp_path / "session.jsonl"
+    log.write_text("not a session at all\n")
+    empty = tmp_path / "empty.jsonl"
+    empty.write_text("")
+    refs = [types.SimpleNamespace(agent="Claude Code", id="aaaa1111", paths=[log]),       # content, no events
+            types.SimpleNamespace(agent="Claude Code", id="bbbb2222", paths=[empty]),     # an empty file
+            types.SimpleNamespace(agent="Claude Code", id="cccc3333", paths=[log])]       # blackbox says so itself
+    sessions = {"aaaa1111": types.SimpleNamespace(events=[], skipped_lines=1),
+                "bbbb2222": types.SimpleNamespace(events=[], skipped_lines=0),
+                "cccc3333": types.SimpleNamespace(events=[], skipped_lines=0, problems=["could not be opened"])}
+    fake_tool(monkeypatch, "blackbox", sources={"discover": lambda home, environ: refs, "parse": lambda ref: sessions[ref.id]},
+              analyse={"analyse": lambda session: []})
+    report = read(make_home(tmp_path, "{}"), Options(sessions=5))
+    assert report.incomplete == ["blackbox could not read 2 of the newest 3 Claude Code sessions",
+                                 "blackbox skipped 1 line it could not read in the newest Claude Code sessions"]
+
+
+def test_an_update_check_with_no_answer_says_so(tmp_path, monkeypatch):
+    from muster import detect, updates
+
+    home = make_home(tmp_path, "{}")
+    monkeypatch.setattr(detect, "find_install", lambda ctx, h, run_version=False:
+                        ([detect.Evidence("folder", "~/.claude")], "2.3.12", "package.json") if h.id == "claude-code" else ([], "", ""))
+    monkeypatch.setattr(updates, "latest", lambda registry, name: "")
+    report = read(home, Options(use_tools=False, check_updates=True))
+    assert report.incomplete == ["the update check got no answer for 1 of 1 package name, so those versions are not compared"]

@@ -8,6 +8,7 @@ from .model import Agent, Report
 from .scan import credential_label
 from .tools import SEVERITIES
 
+INCOMPLETE = "Not read. This report is incomplete, and a clean row may not be a clean agent:"
 CAVEAT = ("\"present\" means a credential is stored on this machine. muster does not ask the provider "
           "whether it still works.")
 
@@ -29,6 +30,16 @@ def config_counts(report: Report, agent: Agent) -> dict[str, int]:
                 counts[sev] = counts.get(sev, 0) + n
     counts.pop("info", None)
     return counts
+
+
+def config_cell(report: Report, agent: Agent, clean: str = "no findings") -> str:
+    """The Config column. A file that could not be read is named here, so the row does not read as clean."""
+    counts = config_counts(report, agent)
+    unread = len(agent.unread_files)
+    if not unread:
+        return counts_text(counts, clean)
+    note = f"{unread} file{'s' if unread != 1 else ''} not read"
+    return f"{counts_text(counts, '')}, {note}" if counts else note
 
 
 def tool_cell(agent: Agent, tool: str, missing: str = "-") -> str:
@@ -88,9 +99,14 @@ def render_text(report: Report, verbose: bool = False) -> str:
         rows = [["AGENT", "VERSION", "CREDENTIAL", "PROVIDER", "MCP", "CONFIG", "HISTORY", "FILES"]]
         for a in report.agents:
             rows.append([a.name, version_cell(a), credential_label(a), providers_cell(a), str(len(a.mcp_servers)),
-                         counts_text(config_counts(report, a), "no findings"), history_cell(a),
+                         config_cell(report, a), history_cell(a),
                          tool_cell(a, "subtext")])
         out += [_table(rows, right={4}), ""]
+
+    if report.incomplete:
+        out.append(INCOMPLETE)
+        out += [_wrap(line, "  ") for line in report.incomplete]
+        out.append("")
 
     shown = [f for f in report.findings if verbose or f.severity.value != "info"]
     if shown:

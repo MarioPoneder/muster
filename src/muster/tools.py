@@ -18,14 +18,20 @@ UNPROMPTED_RULES = {"SH001", "SH003", "SH006", "SH012"}
 _MAX_FINDINGS = 40
 
 
+BROKEN = "installed, could not be loaded"
+
+
 def versions() -> dict[str, str]:
     out = {}
     for name in ("shrapnel", "blackbox", "subtext"):
         try:
             module = __import__(name)
             out[name] = getattr(module, "__version__", "installed")
+        except ModuleNotFoundError as exc:
+            # The tool itself is not there, or it is there and something it needs is not.
+            out[name] = "not installed" if exc.name == name else BROKEN
         except Exception:  # noqa: BLE001 - a broken install must not stop the roll call
-            out[name] = "not installed"
+            out[name] = BROKEN
     return out
 
 
@@ -35,18 +41,20 @@ def _result(tool: str, findings: list[dict], note: str = "") -> ToolResult:
     return ToolResult(tool, True, note, {k: v for k, v in counts.items() if v}, findings[:_MAX_FINDINGS])
 
 
-def run_shrapnel(ctx: Context) -> tuple[dict[str, ToolResult], dict[str, object], list[str]]:
-    """(result per agent name, shrapnel profile per agent name, notes)."""
+def run_shrapnel(ctx: Context) -> tuple[dict[str, ToolResult], dict[str, object], list[str], list[str]]:
+    """(result per agent name, shrapnel profile per agent name, what went wrong, files shrapnel could not read)."""
     try:
         from shrapnel.context import ScanContext
         from shrapnel.scan import run
-    except Exception:  # noqa: BLE001
-        return {}, {}, []
+    except Exception as exc:  # noqa: BLE001
+        return {}, {}, [f"shrapnel could not be loaded: {type(exc).__name__}"], []
     try:
         sctx = ScanContext(home=ctx.home, project=ctx.project, environ=dict(ctx.environ), platform=ctx.platform)
         report = run(sctx)
     except Exception as exc:  # noqa: BLE001
-        return {}, {}, [f"shrapnel failed: {type(exc).__name__}"]
+        return {}, {}, [f"shrapnel failed: {type(exc).__name__}"], []
+    # Newer versions of shrapnel list the config files they could not parse. Older ones have no such list.
+    unread = [str(getattr(u, "path", "")) for u in getattr(report, "unreadable", None) or []]
     profiles = {a.agent: a for a in report.agents}
     per: dict[str, list[dict]] = {name: [] for name in profiles}
     for f in report.findings:
@@ -54,17 +62,17 @@ def run_shrapnel(ctx: Context) -> tuple[dict[str, ToolResult], dict[str, object]
         targets = list(profiles) if f.agent == "all agents" else [a.strip() for a in f.agent.split(",")]
         for name in targets:
             per.setdefault(name, []).append(row)
-    return {name: _result("shrapnel", rows) for name, rows in per.items()}, profiles, []
+    return {name: _result("shrapnel", rows) for name, rows in per.items()}, profiles, [], [p for p in unread if p]
 
 
 def run_blackbox(ctx: Context, limit: int, say: Callable[[str], None] = lambda text: None,
                  ) -> tuple[dict[str, ToolResult], list[str]]:
-    """Findings from the newest `limit` sessions of each agent blackbox can read."""
+    """Findings from the newest `limit` sessions of each agent blackbox can read, and what went wrong."""
     try:
         from blackbox import sources
         from blackbox.analyse import analyse
-    except Exception:  # noqa: BLE001
-        return {}, []
+    except Exception as exc:  # noqa: BLE001
+        return {}, [f"blackbox could not be loaded: {type(exc).__name__}"]
     out: dict[str, ToolResult] = {}
     notes: list[str] = []
     try:
@@ -76,12 +84,16 @@ def run_blackbox(ctx: Context, limit: int, say: Callable[[str], None] = lambda t
         by_agent.setdefault(ref.agent, []).append(ref)
     for agent, agent_refs in by_agent.items():
         rows: list[dict] = []
-        read = failed = 0
+        read = failed = skipped = 0
         chosen = agent_refs[:limit]
         for number, ref in enumerate(chosen, 1):
             say(f"blackbox is reading {agent} session {number} of {len(chosen)}")
             try:
                 session = sources.parse(ref)
+                skipped += int(getattr(session, "skipped_lines", 0) or 0)
+                if getattr(session, "problems", None) or (not session.events and _has_content(ref)):
+                    failed += 1         # blackbox says it could not read the log, or read nothing from one that is not empty
+                    continue
                 if not session.events:
                     continue
                 read += 1
@@ -93,8 +105,24 @@ def run_blackbox(ctx: Context, limit: int, say: Callable[[str], None] = lambda t
         note = f"newest {read} of {len(agent_refs)} sessions read"
         if failed:
             note += f", {failed} could not be read"
+            notes.append(f"blackbox could not read {failed} of the newest {len(chosen)} {agent} "
+                         f"session{'s' if len(chosen) != 1 else ''}")
+        if skipped:
+            notes.append(f"blackbox skipped {skipped} line{'s' if skipped != 1 else ''} it could not read in the "
+                         f"newest {agent} sessions")
         out[agent] = _result("blackbox", rows, note)
     return out, notes
+
+
+def _has_content(ref) -> bool:
+    """True when a session's log files hold anything at all. An empty file is an empty session, not an unread one."""
+    for path in getattr(ref, "paths", None) or []:
+        try:
+            if Path(path).stat().st_size > 0:
+                return True
+        except OSError:
+            return True         # it is there and cannot even be looked at
+    return False
 
 
 def _covered(prefix: str, user_paths: tuple[str, ...]) -> bool:
@@ -102,20 +130,30 @@ def _covered(prefix: str, user_paths: tuple[str, ...]) -> bool:
 
 
 def run_subtext(ctx: Context, say: Callable[[str], None] = lambda text: None,
-                ) -> tuple[dict[str, ToolResult], list[str]]:
-    """Hidden-instruction findings in the instruction files each agent loads from the home folder."""
+                ) -> tuple[dict[str, ToolResult], list[str], list[str]]:
+    """Hidden-instruction findings in the instruction files each agent loads from the home folder.
+
+    Returns (result per agent name, notes, what went wrong).
+    """
     try:
         from subtext.files import USER_PATHS
         from subtext.scan import run
-    except Exception:  # noqa: BLE001
-        return {}, []
+    except Exception as exc:  # noqa: BLE001
+        return {}, [], [f"subtext could not be loaded: {type(exc).__name__}"]
     rows: list[dict] = []
     notes: list[str] = []
+    unread: list[str] = []
     files = 0
 
     def collect(report, prefix: str) -> None:
         nonlocal files
         files += report.files_read
+        # Newer versions of subtext list what they did not read, and why. "unreadable" is a file or folder
+        # that should have been read, "failed" one that a rule gave up on. Files that are too large, or behind
+        # a link, come back from subtext as findings of their own. Older versions have no such list.
+        for entry in getattr(report, "not_read", None) or []:
+            if len(entry) >= 2 and entry[1] in ("unreadable", "failed") and f"{prefix}{entry[0]}" not in unread:
+                unread.append(f"{prefix}{entry[0]}")
         for f in report.findings:
             rows.append({"rule": f.rule, "severity": f.severity.value, "title": f.headline, "detail": f.detail,
                          "source": f"{prefix}{f.path}:{f.where}"})
@@ -130,7 +168,7 @@ def run_subtext(ctx: Context, say: Callable[[str], None] = lambda text: None,
                     say(f"subtext is reading {shown}")
                     collect(run([root]), shown)
     except Exception as exc:  # noqa: BLE001
-        return {}, [f"subtext failed: {type(exc).__name__}"]
+        return {}, [], [f"subtext failed: {type(exc).__name__}"]
 
     out: dict[str, ToolResult] = {}
     for h in HARNESSES:
@@ -138,4 +176,7 @@ def run_subtext(ctx: Context, say: Callable[[str], None] = lambda text: None,
         if mine or any((ctx.home / p).exists() for p in h.instructions):
             out[h.name] = _result("subtext", mine, "instruction files in the home folder")
     notes.append(f"subtext read {files} instruction files in the home folder")
-    return out, notes
+    wrong = [f"subtext: {shown} could not be read, so what it holds was not checked" for shown in unread[:20]]
+    if len(unread) > 20:
+        wrong.append(f"subtext: {len(unread) - 20} more files or folders could not be read")
+    return out, notes, wrong

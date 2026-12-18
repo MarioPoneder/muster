@@ -48,6 +48,10 @@ Version 0.1.0.
 
 ## Not pinned, and still true
 
+- "Not read" lists what muster knows it could not read: a config file that does not parse, an agent whose folder raised, one of the three tools that raised or is installed and cannot be loaded, a session log blackbox read nothing from or skipped lines in, an instruction file subtext could not open, an update check that got no answer. It cannot list what it did not know to look for, and a file that parses and means something else to the agent than to muster is not on it.
+- Not on the list: a credential file that does not parse (it is still counted as a credential, and its expiry is not read), a sessions folder that cannot be listed (the count is then zero), and the arguments of an MCP entry past the two-thousandth.
+- With `--fail-on`, exit status 2 means something could not be read, whatever was found. Status 0 and 1 are verdicts on a whole reading. shrapnel, blackbox and subtext use the same three values. Without `--fail-on` muster exits 0 as before: a roll call with one file it cannot parse is still a roll call.
+- `--fail-on` looks at muster's own findings. A critical finding from shrapnel, blackbox or subtext does not change the exit status.
 - An agent that is not in the registry is invisible. `muster agents` lists what is looked for.
 - Settings given on the command line (`--dangerously-skip-permissions`, `--yolo`), by a managed policy server, or stored in an application database are not seen.
 - A variable set in a shell profile and not in the shell muster runs from is not seen.
