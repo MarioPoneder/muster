@@ -29,7 +29,7 @@ Version 0.1.0.
 | No secret value reaches a report | Twelve planted secrets in the test home, checked against text, HTML and JSON output | Good for the shapes we planted. See limits 5 and 6 |
 | The local page cannot be reached or scripted from outside | Tests for the token, the Host check, read-only methods and the content policy | Fair. No outside review yet |
 | It works on macOS | Path logic only, with a faked keychain and application bundle | Weak. Version 0.1.0 was built and run on Linux |
-| It works on Windows | Nothing | Untested |
+| It works on Windows | The test suite runs on Windows in CI. Claude Code, Codex, Cursor, VS Code with Copilot and opencode were read on one real Windows 11 machine: found, version, credential, MCP servers, session count | Fair for those five. For the rest, see "On Windows" below |
 
 ## Pinned limits
 
@@ -46,8 +46,17 @@ Version 0.1.0.
 | 9 | An agent pointed at a local proxy shows the proxy, not the provider behind it | `local (localhost)` | `test_a_local_proxy_hides_the_provider` |
 | 10 | Project-level config is not read by muster for inventory-depth agents | Servers set in a repository's own config are missing | `test_project_config_is_not_read_for_inventory_agents` |
 
+## On Windows
+
+- MU002 never fires. muster reads POSIX file modes, and Windows keeps access lists, which it does not read. A credential file another account on the machine can read is not reported.
+- Agents are looked for where they keep their files on Linux and macOS: under the home folder, `~/.config` and `~/.local/share`. `%APPDATA%` is read for the editors and Claude Desktop. An agent that follows Windows conventions for its own config folder (`%APPDATA%` or `%LOCALAPPDATA%`) and is not one of the five above may be missed or read only in part.
+- Applications are found by their config folder or a program on PATH. Installed application folders, the Start menu and the Microsoft Store are not searched.
+- Claude Code's version comes from its `versions` folder. The program on PATH is a copy of one entry, and muster names the entry of the same size. When no single entry matches, it names the newest and says so.
+
 ## Not pinned, and still true
 
+- A package.json counts as a program's own only when it is the npm package the registry names, is named after the program, or lists the command in its `bin` table. An Electron application whose package.json has another name shows no version.
+- A version read from an editor extension's folder is the extension's own. `--check-updates` does not compare it with the npm or PyPI package, whose numbers mean something else.
 - An agent that is not in the registry is invisible. `muster agents` lists what is looked for.
 - Settings given on the command line (`--dangerously-skip-permissions`, `--yolo`), by a managed policy server, or stored in an application database are not seen.
 - A variable set in a shell profile and not in the shell muster runs from is not seen.

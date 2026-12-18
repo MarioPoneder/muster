@@ -35,7 +35,26 @@ def _write(path: Path, text: str, mode: int = 0o600) -> Path:
     return path
 
 
+# Windows has no file modes to speak of and no symlinks without a special right, and it finds a program on PATH
+# by its extension. Tests that depend on one of those say so with this.
+WINDOWS = os.name == "nt"
+
+CMD_SHIM = ('@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n'
+            'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\{path}" %*\r\n')
+
+
+def npm_shim(folder: Path, package: str, version: str, name: str) -> Path:
+    """An npm global install as npm lays it out on Windows: `name.cmd` beside the `node_modules` it starts."""
+    pkg = folder / "node_modules" / package
+    _write(pkg / "package.json", json.dumps({"name": package, "version": version, "bin": {name: "bin/cli.js"}}))
+    _write(pkg / "bin" / "cli.js", "#!/usr/bin/env node\n", 0o755)
+    return _write(folder / f"{name}.cmd", CMD_SHIM.format(path=f"{package}/bin/cli.js".replace("/", "\\")), 0o755)
+
+
 def _npm_binary(root: Path, package: str, version: str, name: str) -> None:
+    if WINDOWS:
+        npm_shim(root / "bin", package, version, name)
+        return
     pkg = root / "lib" / "node_modules" / package
     _write(pkg / "package.json", json.dumps({"name": package, "version": version, "bin": {name: "bin/cli.js"}}))
     script = _write(pkg / "bin" / "cli.js", "#!/usr/bin/env node\n", 0o755)
