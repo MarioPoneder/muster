@@ -53,6 +53,7 @@ Version 0.1.0.
 - A variable set in a shell profile and not in the shell muster runs from is not seen.
 - MU005 needs shrapnel, and only fires for the agents shrapnel reads.
 - For agents blackbox cannot read, the History column is a count of session files. Nothing in them is analysed.
+- Findings from blackbox show the home folder as ~, as muster shows its own paths. A home folder that a log spells some other way is shown as the log has it: the original home folder of a disk read with `--home`, or the path through a link to it. Where blackbox cut a title inside the home folder, what is left of it is shown as it is.
 - The session count is a count of files. Sub-agent transcripts count as files, so it can exceed the number of sessions.
 - Crush now keeps its settings in `crushrc`, a command file muster does not parse. Only the older `crush.json` is read.
 - OpenClaw's config is JSON5. muster reads it when it is also valid JSON with comments, and reports it unread otherwise.

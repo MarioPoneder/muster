@@ -185,7 +185,10 @@ def run(ctx: Context, opts: Options | None = None, progress: Progress | None = N
                     "shrapnel found a setting that lets it act with no prompt (" + unprompted[0]["title"] + "). "
                     "With a live login, an injected instruction can spend that login.", unprompted[0]["source"]))
         if h.blackbox and h.blackbox in blackbox_results:
-            agent.tools.append(blackbox_results[h.blackbox])
+            result = blackbox_results[h.blackbox]           # its findings name full paths, the home folder included
+            result.findings = [{**f, "title": ctx.show_text(f["title"]), "detail": ctx.show_text(f["detail"])}
+                               for f in result.findings]
+            agent.tools.append(result)
         if agent.name in subtext_results:
             agent.tools.append(subtext_results[agent.name])
 
