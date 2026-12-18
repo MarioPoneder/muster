@@ -8,6 +8,10 @@ from .model import Agent, Report
 from .scan import credential_label
 from .tools import SEVERITIES
 
+# How to add the three tools. None of the four packages is on PyPI, so the hint names the repository. A hint
+# that named the package alone would fetch whatever anyone registers under that name. The terminal report
+# prints it on a line of its own, never wrapped: a command broken across two lines does not paste.
+INSTALL_TOOLS = 'pip install "agent-muster[tools] @ git+https://github.com/mhl42/muster"'
 CAVEAT = ("\"present\" means a credential is stored on this machine. muster does not ask the provider "
           "whether it still works.")
 
@@ -118,9 +122,10 @@ def render_text(report: Report, verbose: bool = False) -> str:
     missing = [name for name, v in report.tools.items() if v == "not installed"]
     tools_line = tools_sentence(report.tools)
     if missing:
-        tools_line += (" The CONFIG, HISTORY and FILES columns are thinner without them. "
-                       "`pip install 'agent-muster[tools]'` adds them.")
+        tools_line += " The CONFIG, HISTORY and FILES columns are thinner without them. This adds them:"
     out += [_wrap(tools_line, ""), ""]
+    if missing:
+        out += ["  " + INSTALL_TOOLS, ""]
     if verbose:
         for a in report.agents:
             out.append(f"{a.name} ({a.vendor}; layout known from {a.basis})")

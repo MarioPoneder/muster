@@ -13,8 +13,8 @@ from html import escape as e
 
 from .logo import LOGO_SVG
 from .model import Agent, Report
-from .report import (CAVEAT, config_counts, counts_text, history_cell, providers_cell, tool_cell, tools_sentence,
-                     version_cell)
+from .report import (CAVEAT, INSTALL_TOOLS, config_counts, counts_text, history_cell, providers_cell, tool_cell,
+                     tools_sentence, version_cell)
 from .scan import RULES, credential_label
 from .tools import SEVERITIES
 
@@ -230,7 +230,7 @@ def render_html(report: Report, live: bool = False) -> str:
     missing = [name for name, v in report.tools.items() if v == "not installed"]
     parts.append("<footer class=\"soft small\">"
                  + (f"<p>Not installed: {e(', '.join(missing))}. They are optional. "
-                    "<code>pip install 'agent-muster[tools]'</code> adds them.</p>" if missing else "")
+                    f"<code>{e(INSTALL_TOOLS)}</code> adds them.</p>" if missing else "")
                  + "".join(f"<p>{e(note)}</p>" for note in report.notes)
                  + "<p>Rules: " + "; ".join(f"<code>{e(k)}</code> {e(v)}" for k, v in RULES.items()) + ".</p>"
                  + "<p>muster reads files. It does not ask a provider whether a credential works, start an agent or an "
