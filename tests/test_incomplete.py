@@ -235,3 +235,43 @@ def test_an_update_check_with_no_answer_says_so(tmp_path, monkeypatch):
     monkeypatch.setattr(updates, "latest", lambda registry, name: "")
     report = read(home, Options(use_tools=False, check_updates=True))
     assert report.incomplete == ["the update check got no answer for 1 of 1 package name, so those versions are not compared"]
+
+
+def test_what_newer_versions_of_blackbox_say_they_missed_is_named(tmp_path, monkeypatch):
+    """A newer blackbox says which agents' sessions it could not list, how many scripts it could not follow, and
+    when some events could not be checked against its rules. Each is a hole in the reading."""
+    log = tmp_path / "session.jsonl"
+    log.write_text("{}\n")
+    refs = [types.SimpleNamespace(agent="Codex", id="dddd4444", paths=[log]),
+            types.SimpleNamespace(agent="Codex", id="eeee5555", paths=[log])]
+    sessions = {"dddd4444": types.SimpleNamespace(events=["a command"], skipped_lines=0, unread_scripts=2, problems=[]),
+                "eeee5555": types.SimpleNamespace(events=["a command"], skipped_lines=0, unread_scripts=0, problems=[])}
+
+    def analyse(session):
+        if session is sessions["eeee5555"]:
+            session.problems.append("1 event could not be checked against the rules")
+        return []
+
+    fake_tool(monkeypatch, "blackbox",
+              sources={"discover_all": lambda home, environ: (refs, ["could not list Gemini CLI sessions: OSError"]),
+                       "discover": boom, "parse": lambda ref: sessions[ref.id]},
+              analyse={"analyse": analyse})
+    report = read(make_home(tmp_path, "{}"), Options(sessions=5))
+    assert report.incomplete == [
+        "blackbox could not list Gemini CLI sessions: OSError",
+        "blackbox could not follow 2 scripts in the newest Codex sessions, so commands may be missing there",
+        "blackbox could not check every event against its rules in 1 of the newest Codex sessions"]
+    assert "blackbox could not follow 2 scripts" in render_text(report)
+
+
+def test_an_older_blackbox_without_discover_all_still_works(tmp_path, monkeypatch):
+    log = tmp_path / "session.jsonl"
+    log.write_text("{}\n")
+    refs = [types.SimpleNamespace(agent="Claude Code", id="ffff6666", paths=[log])]
+    session = types.SimpleNamespace(events=["a command"], skipped_lines=0)
+    fake_tool(monkeypatch, "blackbox", sources={"discover": lambda home, environ: refs, "parse": lambda ref: session},
+              analyse={"analyse": lambda s: []})
+    report = read(make_home(tmp_path, "{}"), Options(sessions=5))
+    assert report.incomplete == []
+    assert [t.note for a in report.agents for t in a.tools if t.tool == "blackbox"] == ["newest 1 of 1 sessions read"]
+

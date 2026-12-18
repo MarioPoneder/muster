@@ -76,7 +76,14 @@ def run_blackbox(ctx: Context, limit: int, say: Callable[[str], None] = lambda t
     out: dict[str, ToolResult] = {}
     notes: list[str] = []
     try:
-        refs = sources.discover(ctx.home, dict(ctx.environ))
+        # Newer versions of blackbox also say which agents' sessions could not be listed. With discover() alone
+        # such an agent would simply have no sessions.
+        discover_all = getattr(sources, "discover_all", None)
+        if callable(discover_all):
+            refs, listing = discover_all(ctx.home, dict(ctx.environ))
+            notes += [f"blackbox {problem}" for problem in listing]
+        else:
+            refs = sources.discover(ctx.home, dict(ctx.environ))
     except Exception as exc:  # noqa: BLE001
         return {}, [f"blackbox could not list sessions: {type(exc).__name__}"]
     by_agent: dict[str, list] = {}
@@ -84,20 +91,25 @@ def run_blackbox(ctx: Context, limit: int, say: Callable[[str], None] = lambda t
         by_agent.setdefault(ref.agent, []).append(ref)
     for agent, agent_refs in by_agent.items():
         rows: list[dict] = []
-        read = failed = skipped = 0
+        read = failed = skipped = unfollowed = unchecked = 0
         chosen = agent_refs[:limit]
         for number, ref in enumerate(chosen, 1):
             say(f"blackbox is reading {agent} session {number} of {len(chosen)}")
             try:
                 session = sources.parse(ref)
                 skipped += int(getattr(session, "skipped_lines", 0) or 0)
+                # Scripts that ran tools in a way blackbox could not follow: commands may be missing there.
+                unfollowed += int(getattr(session, "unread_scripts", 0) or 0)
                 if getattr(session, "problems", None) or (not session.events and _has_content(ref)):
                     failed += 1         # blackbox says it could not read the log, or read nothing from one that is not empty
                     continue
                 if not session.events:
                     continue
                 read += 1
-                for f in analyse(session):
+                found = list(analyse(session))
+                if getattr(session, "problems", None):
+                    unchecked += 1      # newer versions say so when some events could not be checked against the rules
+                for f in found:
                     rows.append({"rule": f.rule, "severity": f.severity.value, "title": f.title,
                                  "detail": f.evidence, "source": f"session {ref.id[:8]}"})
             except Exception:  # noqa: BLE001
@@ -110,6 +122,12 @@ def run_blackbox(ctx: Context, limit: int, say: Callable[[str], None] = lambda t
         if skipped:
             notes.append(f"blackbox skipped {skipped} line{'s' if skipped != 1 else ''} it could not read in the "
                          f"newest {agent} sessions")
+        if unfollowed:
+            notes.append(f"blackbox could not follow {unfollowed} script{'s' if unfollowed != 1 else ''} in the "
+                         f"newest {agent} sessions, so commands may be missing there")
+        if unchecked:
+            notes.append(f"blackbox could not check every event against its rules in {unchecked} of the newest "
+                         f"{agent} sessions")
         out[agent] = _result("blackbox", rows, note)
     return out, notes
 
