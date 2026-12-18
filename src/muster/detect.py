@@ -278,7 +278,7 @@ def find_plain_keys(ctx: Context, parsed: dict[Path, dict], skip_mcp: bool) -> l
             if skip_mcp and _in_mcp(keys):
                 continue
             if looks_like_inline_secret(_last_key(keys), value):
-                found.append((ctx.show(path), dotted(keys)))
+                found.append((ctx.show(path), dotted(tuple(k if k.startswith("[") else _provider_name(k) for k in keys))))
     return found
 
 
@@ -291,6 +291,22 @@ def provider_for_host(host: str) -> str:
     return host
 
 
+# A long run of letters and digits with both in it, as a key is. Its own pattern, so that this check does not depend
+# on where other changes keep theirs.
+_KEYISH = re.compile(r"(?=[A-Za-z0-9_\-]*\d)(?=[A-Za-z0-9_\-]*[A-Za-z])[A-Za-z0-9_\-]{32,}")
+
+
+def _provider_name(name: str) -> str:
+    """A provider name, a key name of a login file, or a part of a key path, as it may be shown. When any word of it
+    is in a known token shape (`Bearer sk-...` included), or is a long run of letters and digits, it is a key someone
+    put in the wrong place, and it is not shown."""
+    from .parse import SECRET_VALUE     # imported here, where it is used: parse holds it in every version of muster
+    words = re.split(r"[\s:=,;\"'/]+", name.strip())
+    if any(SECRET_VALUE.match(w) or _KEYISH.fullmatch(w) for w in words if w):
+        return "<redacted>"
+    return name
+
+
 def find_providers(ctx: Context, h: Harness, parsed: dict[Path, dict], cred_keys: dict[str, list[str]]) -> list[Provider]:
     found: list[Provider] = []
     default = h.provider
@@ -298,6 +314,7 @@ def find_providers(ctx: Context, h: Harness, parsed: dict[Path, dict], cred_keys
     def add(name: str, endpoint: str, basis: str, source: str) -> None:
         if not name:
             return
+        name = _provider_name(name)
         for p in found:
             if p.name == name and (not endpoint or p.endpoint == endpoint):
                 return
@@ -328,7 +345,8 @@ def find_providers(ctx: Context, h: Harness, parsed: dict[Path, dict], cred_keys
         for key in ("provider", "providers"):
             if isinstance(data.get(key), dict):
                 for name in data[key]:
-                    add(PROVIDER_IDS.get(str(name).lower(), str(name)), "", "config", f"{shown} ({key}.{name})")
+                    add(PROVIDER_IDS.get(str(name).lower(), str(name)), "", "config",
+                        f"{shown} ({key}.{_provider_name(str(name))})")
         model = data.get("model")
         if isinstance(model, str) and "/" in model and model.split("/", 1)[0].lower() in PROVIDER_IDS:
             add(PROVIDER_IDS[model.split("/", 1)[0].lower()], "", "config", f"{shown} (model)")
@@ -395,7 +413,8 @@ def _file_credential(ctx: Context, path: Path, now: datetime) -> tuple[Credentia
             first = min(expiries)
             cred.expires = first.replace(microsecond=0).isoformat()
             cred.expired = first < now
-        cred.detail = "keys: " + ", ".join(keys[:6]) + (" ..." if len(keys) > 6 else "") if keys else "empty"
+        shown = [_provider_name(k) for k in keys[:6]]       # a key name can be a key someone pasted there
+        cred.detail = "keys: " + ", ".join(shown) + (" ..." if len(keys) > 6 else "") if keys else "empty"
     else:
         cred.detail = "not parsed"
     return cred, keys
