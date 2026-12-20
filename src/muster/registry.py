@@ -7,7 +7,7 @@ these tokens, expanded by paths.expand():
   {root}     the agent's own folder: `home_env` when that variable is set, otherwise the first marker
   {config}   $XDG_CONFIG_HOME or ~/.config
   {data}     $XDG_DATA_HOME or ~/.local/share
-  {appdata}  ~/Library/Application Support on macOS, ~/.config on Linux
+  {appdata}  ~/Library/Application Support on macOS, ~/AppData/Roaming on Windows, ~/.config on Linux
   {editor}   every VS Code family editor's user folder (one path per editor)
 
 `basis` says how well muster knows the layout:
@@ -34,6 +34,7 @@ class Harness:
     markers: tuple[str, ...] = ()        # files or folders whose presence means the agent was installed or used
     home_env: str = ""
     apps: tuple[str, ...] = ()           # macOS application bundle names
+    versions: tuple[str, ...] = ()       # folders whose entries are named by version, one entry per installed version
     extensions: tuple[str, ...] = ()     # editor extension ids
     configs: tuple[str, ...] = ()
     creds: tuple[str, ...] = ()
@@ -59,6 +60,7 @@ HARNESSES: tuple[Harness, ...] = (
     Harness(
         id="claude-code", name="Claude Code", vendor="Anthropic", depth="full", basis="tools",
         binaries=("claude",), markers=("~/.claude", "~/.claude.json"), home_env="CLAUDE_CONFIG_DIR",
+        versions=("{data}/claude/versions",), extensions=("anthropic.claude-code",),
         configs=("{root}/settings.json", "{root}/settings.local.json", "~/.claude.json"),
         creds=("{root}/.credentials.json",), keychain=("Claude Code-credentials",),
         env_keys=("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"),
@@ -69,7 +71,7 @@ HARNESSES: tuple[Harness, ...] = (
     ),
     Harness(
         id="codex", name="Codex", vendor="OpenAI", depth="full", basis="tools",
-        binaries=("codex",), markers=("~/.codex",), home_env="CODEX_HOME",
+        binaries=("codex",), markers=("~/.codex",), home_env="CODEX_HOME", extensions=("openai.chatgpt",),
         configs=("{root}/config.toml",), creds=("{root}/auth.json",),
         env_keys=("OPENAI_API_KEY", "CODEX_API_KEY"),
         sessions=(("{root}/sessions", "**/rollout-*.jsonl"),),

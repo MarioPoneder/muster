@@ -111,7 +111,7 @@ Names and values come from files other programs wrote. Control characters (escap
 
 | Column | Where it comes from |
 | --- | --- |
-| Version | Package metadata on disk: an npm `package.json`, a Python `dist-info`, an install path, an editor extension folder, a macOS `Info.plist`. Not by running the agent, unless you pass `--run-version` |
+| Version | Package metadata on disk: an npm `package.json` (found through the `.cmd` launcher on Windows), a Python `dist-info`, an install path, a `versions` folder, an editor extension folder, a macOS `Info.plist`. Not by running the agent, unless you pass `--run-version` |
 | Credential | Whether a login file exists, its key names, expiry time and file mode; which provider variables are set; on macOS, whether a keychain item exists (muster asks for the item, never the password) |
 | Provider | The agent's default, replaced by any endpoint set in config or environment. An agent pointed at another vendor's API shows that vendor |
 | MCP | Servers in the agent's user-level config |
@@ -168,7 +168,7 @@ muster's own rules. shrapnel, blackbox and subtext keep theirs.
 
 A note on MiniMax and DeepSeek. MiniMax ships two harnesses of its own. DeepSeek ships none: the tools that carry its name are community projects. Both are far more often a provider behind another agent, which is why the Provider column exists.
 
-Adding an agent is one entry in [`src/muster/registry.py`](src/muster/registry.py). Corrections to paths are very welcome. No entry has been checked against a real install yet.
+Adding an agent is one entry in [`src/muster/registry.py`](src/muster/registry.py). Corrections to paths are very welcome. Five entries have been checked against a real install, on Windows: Claude Code, Codex, Cursor, VS Code with Copilot and opencode. The rest have not.
 
 ## Everyday use
 
@@ -179,7 +179,7 @@ muster --check-updates         # also compare versions with npm and PyPI
 muster serve                   # the local page
 muster report -o roll.html     # the page as a file
 muster report --format json    # the data
-muster --home /mnt/laptop/home # read another home folder, such as a disk image
+muster --home /mnt/laptop/home # read another home folder, such as a disk image, from any system
 muster --fail-on medium        # exit 1 on a muster finding at or above medium
 muster rules                   # list the rules
 ```

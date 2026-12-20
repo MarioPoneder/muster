@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import SECRETS
+from conftest import SECRETS, WINDOWS
 from muster.context import Context
 from muster.model import CRED_EXPIRED, CRED_NONE, CRED_PRESENT, CRED_UNKNOWN
 from muster.page import render_html
@@ -55,7 +55,11 @@ def test_credential_states(report):
     assert agent(report, "Claude Code").credential == CRED_NONE
     assert agent(report, "Cline").credential == CRED_UNKNOWN      # editor secret storage is not read
     codex_file = agent(report, "Codex").credentials[0]
-    assert codex_file.mode == "0644" and codex_file.open_to_others and codex_file.refreshable
+    assert codex_file.refreshable
+    if WINDOWS:
+        assert codex_file.mode == "" and not codex_file.open_to_others   # no file modes there, so none is claimed
+    else:
+        assert codex_file.mode == "0644" and codex_file.open_to_others
     assert "tokens" in codex_file.detail                          # key names, never values
 
 
@@ -92,7 +96,7 @@ def test_mcp_servers(report):
 
 def test_findings(report):
     assert rules(report, "Claude Code") == ["MU004"]
-    assert rules(report, "Codex") == ["MU002", "MU004", "MU006"]
+    assert rules(report, "Codex") == (["MU004", "MU006"] if WINDOWS else ["MU002", "MU004", "MU006"])
     assert rules(report, "opencode") == ["MU001"]
     assert rules(report, "Mini-Agent") == ["MU001"]
     assert rules(report, "Deep Code") == ["MU001"]
@@ -118,8 +122,12 @@ def test_no_secret_value_reaches_any_output(report):
 
 
 def test_reports_do_not_carry_the_home_path(report, home):
-    assert str(home) not in json.dumps(report.to_dict()).replace(str(home / "npm"), "").replace(str(home / "other"), "")
+    outputs = json.dumps(report.to_dict()) + render_text(report, verbose=True) + render_html(report)
+    # As the path is written, as JSON writes a Windows path, and with forward slashes.
+    for spelling in (str(home), json.dumps(str(home))[1:-1], home.as_posix()):
+        assert spelling not in outputs
     assert agent(report, "Codex").config_files == ["~/.codex/config.toml"]
+    assert all(e.where.startswith("~/") for a in report.agents for e in a.installed)
 
 
 def test_expired_only_when_the_file_says_so(ctx):

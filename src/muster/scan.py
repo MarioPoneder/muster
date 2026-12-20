@@ -235,6 +235,8 @@ def run(ctx: Context, opts: Options | None = None, progress: Progress | None = N
             registry, name = by_id[agent.id].package
             if not (agent.version and name):
                 continue
+            if agent.version_basis == "extension folder":
+                continue    # an editor extension has its own version numbers, not those of the registry package
             say(f"asking the {registry} registry about {name}")
             agent.latest = updates.latest(registry, name)
             checked += 1

@@ -49,8 +49,15 @@ class Context:
     def from_env(cls, home: Path | None = None, project: Path | None = None) -> "Context":
         if home is not None:
             # A home folder that is not yours: read its files, and leave this shell and this keychain out of it.
-            return cls(home=home, environ={}, project=project, which=lambda name, env: None, use_keychain=False,
-                       app_dirs=[home / "Applications"])
+            # It may come from another system, such as a disk image, so its own layout says which one.
+            if (home / "AppData" / "Roaming").is_dir():
+                platform = "win32"
+            elif (home / "Library" / "Application Support").is_dir():
+                platform = "darwin"
+            else:
+                platform = "linux"
+            return cls(home=home, environ={}, platform=platform, project=project, which=lambda name, env: None,
+                       use_keychain=False, app_dirs=[home / "Applications"])
         return cls(home=Path.home(), environ=dict(os.environ), project=project)
 
     # -- paths ---------------------------------------------------------------------------------------------------
