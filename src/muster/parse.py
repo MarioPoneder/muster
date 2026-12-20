@@ -935,6 +935,48 @@ def _shell_unquote(word: str) -> str:
     return "".join(out)
 
 
+# -- what MU001 reports ------------------------------------------------------------------------------------------
+#
+# `looks_like_inline_secret` above also decides what is kept out of a command line, so it stays as wide as it is.
+# What is worth a finding is narrower, and is decided here. Nothing in this section is used to show a value.
+
+# A key that says something about a credential and does not hold one: tokenExpiry, claudeCodeFirstTokenDate,
+# password_command, cookieFile. `header` is not in the list: COOKIE_HEADER may well hold the cookie.
+_ABOUT_A_SECRET = re.compile(
+    r"(token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|credentials?|bearer|cookie"
+    r"|authorization)[_-]?(date|time|at|expiry|expires|expires[_-]?(at|in)|expiration|ttl|url|uri|endpoint|file"
+    r"|path|dir|name|type|source|store|provider|helper|command|cmd|prefix|policy|prompt|hint|length|format|scopes?"
+    r"|enabled|required|count|limit|var|env)$", re.IGNORECASE)
+# A value that points at a credential kept somewhere else: a variable, an input the editor asks for, a secret
+# manager. These are how a config avoids holding the credential. `${NAME:-default}` is not in the list when it
+# has a default, because the default is then the credential.
+_REFERENCE = re.compile(
+    r"^(?:\$\{[A-Za-z_][A-Za-z0-9_]*(?::-)?\}"                # ${NAME}
+    r"|\$\{(?:env|input|file):[A-Za-z0-9_.\-/\\~]+\}"         # ${env:NAME}, ${input:id}, ${file:path}
+    r"|\{(?:env|file):[A-Za-z0-9_.\-/\\~]+\}"                 # {env:NAME}, {file:path}
+    r"|%[A-Z_][A-Z0-9_]*%"                                    # %NAME%, as cmd.exe writes a variable
+    r"|\$env:[A-Za-z_][A-Za-z0-9_]*"                          # $env:NAME, as PowerShell writes one
+    r"|\$?\{\{ ?[A-Za-z_][A-Za-z0-9_.]* ?\}\}"                # {{ name }}, ${{ secrets.NAME }}
+    r"|(?:op|vault)://[A-Za-z0-9_.\-/@#%+]+"                  # a secret manager reference
+    r")$")
+# A value that is a time or a place on disk, whatever the key is called. Unix paths and URLs were left out before.
+_NOT_A_SECRET_VALUE = re.compile(r"^\d{4}-\d\d-\d\d([T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)?)?$"
+                                 r"|^[A-Za-z]:[\\/]|^\\\\|^\.\.[\\/]|^\.\\")
+
+
+def is_plain_credential(key: str, value: object) -> bool:
+    """True when a config entry is a credential in plain text that MU001 should report.
+
+    It is never wider than `looks_like_inline_secret`. A value in a known token shape is reported under any key.
+    """
+    if not looks_like_inline_secret(key, value):
+        return False
+    v = str(value).strip()
+    if SECRET_VALUE.match(v):
+        return True
+    return not (_REFERENCE.match(v) or _NOT_A_SECRET_VALUE.match(v) or _ABOUT_A_SECRET.search(key))
+
+
 def strip_jsonc(text: str) -> str:
     """Remove // and /* */ comments and trailing commas, leaving strings alone."""
     out: list[str] = []

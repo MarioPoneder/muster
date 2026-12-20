@@ -49,6 +49,7 @@ Version 0.1.0.
 
 ## Not pinned, and still true
 
+- MU001 goes by the name of a key and the shape of its value. A key whose name ends in a word such as `Date`, `Expiry`, `Path`, `File`, `Command` or `Name` is taken to describe a credential, not to hold one, so a credential kept under such a name is not reported unless its shape is one muster knows. A value that is a date, a file path, a URL or a pointer (`${NAME}`, `${input:id}`, `%NAME%`, `$env:NAME`, `op://...`) is not reported either. `${NAME:-default}` with a default is reported, because the default is then the credential. None of this changes what is hidden in a command line muster shows: that is decided by the wider rule, as before.
 - An agent that is not in the registry is invisible. `muster agents` lists what is looked for.
 - Settings given on the command line (`--dangerously-skip-permissions`, `--yolo`), by a managed policy server, or stored in an application database are not seen.
 - A variable set in a shell profile and not in the shell muster runs from is not seen.

@@ -17,7 +17,8 @@ from .context import Context
 from .model import (CRED_EXPIRED, CRED_NONE, CRED_PRESENT, CRED_UNKNOWN, Credential, Evidence, McpServer, Provider,
                     Sessions)
 from .parse import (BASE_URL_KEY, EXPIRY_KEY, MCP_KEYS, REFRESH_KEY, dotted, host_of, is_local_host,
-                    looks_like_inline_secret, read_config, scrub_argv, scrub_endpoint, walk, SHOWN_PARTS)
+                    is_plain_credential, looks_like_inline_secret, read_config, scrub_argv, scrub_endpoint, walk,
+                    SHOWN_PARTS)
 from .registry import EXTENSION_DIRS, PROVIDER_ENV, PROVIDER_HOSTS, PROVIDER_IDS, Harness
 
 _VERSION = re.compile(r"^v?(\d+\.\d+(?:\.\d+)?(?:[-+.][0-9A-Za-z.]+)?)$")
@@ -234,7 +235,7 @@ def find_mcp(ctx: Context, parsed: dict[Path, dict]) -> list[McpServer]:
                 if not url and not command:
                     continue
                 # Where in this entry a credential sits, as a key path inside the entry. Never the value.
-                secrets = {dotted(p) for p, v in walk(spec) if p and looks_like_inline_secret(_last_key(p), v)}
+                secrets = {dotted(p) for p, v in walk(spec) if p and is_plain_credential(_last_key(p), v)}
                 if url and not command:
                     target, in_url = scrub_endpoint(url, budget)
                     transport = "http"
@@ -264,7 +265,7 @@ def find_plain_keys(ctx: Context, parsed: dict[Path, dict], skip_mcp: bool) -> l
         for keys, value in walk(data):
             if skip_mcp and _in_mcp(keys):
                 continue
-            if looks_like_inline_secret(_last_key(keys), value) or (
+            if is_plain_credential(_last_key(keys), value) or (
                     len(keys) == 1 and keys[0] in _PROVIDER_FIELDS and isinstance(value, str) and _key_shape_in(value)):
                 found.append((ctx.show(path), _key_path(keys)))
     return found
