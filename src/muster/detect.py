@@ -6,7 +6,6 @@ memory for their key names and expiry times; the values are never kept, printed 
 
 from __future__ import annotations
 
-import os
 import plistlib
 import re
 import subprocess
@@ -81,7 +80,10 @@ def _shim_target(script: Path) -> Path | None:
     m = _SHIM.search(text)
     if not m:
         return None
-    target = script.parent / m.group(1).replace("\\", "/")
+    inside = m.group(1).replace("\\", "/")
+    if ".." in inside.split("/"):
+        return None         # a launcher starts what is beside it; `..` would lend it a package from anywhere
+    target = script.parent / inside
     return target if target.is_file() else None
 
 
@@ -502,7 +504,7 @@ def _file_credential(ctx: Context, path: Path, now: datetime) -> tuple[Credentia
     except OSError:
         return cred, []
     # A mode is only worth reporting where the file system keeps one. Windows makes one up for every file.
-    if os.name == "posix" and not ctx.platform.startswith("win"):
+    if ctx.file_modes:
         cred.mode = f"{st.st_mode & 0o777:04o}"
         cred.open_to_others = bool(st.st_mode & 0o077)
     keys: list[str] = []

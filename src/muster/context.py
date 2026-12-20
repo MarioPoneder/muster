@@ -29,6 +29,13 @@ def _keychain_has(service: str) -> bool:
     return done.returncode == 0
 
 
+def _has_entries(folder: Path) -> bool:
+    try:
+        return any(True for _ in folder.iterdir())
+    except OSError:
+        return False
+
+
 @dataclass
 class Context:
     home: Path
@@ -39,9 +46,13 @@ class Context:
     keychain_has: Callable[[str], bool] = _keychain_has
     app_dirs: list[Path] = field(default_factory=list)
     use_keychain: bool = True
+    file_modes: bool | None = None       # whether a file's mode says who can read it; None means go by the platform
 
     def __post_init__(self) -> None:
         self.home = self.home.resolve()
+        if self.file_modes is None:
+            # Windows makes a mode up for every file, so none is read there or for a Windows layout.
+            self.file_modes = os.name == "posix" and not self.platform.startswith("win")
         if not self.app_dirs and self.platform == "darwin":
             self.app_dirs = [Path("/Applications"), self.home / "Applications"]
 
@@ -49,15 +60,18 @@ class Context:
     def from_env(cls, home: Path | None = None, project: Path | None = None) -> "Context":
         if home is not None:
             # A home folder that is not yours: read its files, and leave this shell and this keychain out of it.
-            # It may come from another system, such as a disk image, so its own layout says which one.
-            if (home / "AppData" / "Roaming").is_dir():
+            # It may come from another system, such as a disk image, so its own layout says which one. An empty
+            # folder says nothing: it takes something in it to read this home the way Windows lays one out.
+            if _has_entries(home / "AppData" / "Roaming"):
                 platform = "win32"
             elif (home / "Library" / "Application Support").is_dir():
                 platform = "darwin"
             else:
                 platform = "linux"
+            # The layout decides where files are looked for. Whether a file has a mode worth reading is decided
+            # by the system muster runs on, so a folder in this home cannot switch MU002 off.
             return cls(home=home, environ={}, platform=platform, project=project, which=lambda name, env: None,
-                       use_keychain=False, app_dirs=[home / "Applications"])
+                       use_keychain=False, app_dirs=[home / "Applications"], file_modes=os.name == "posix")
         return cls(home=Path.home(), environ=dict(os.environ), project=project)
 
     # -- paths ---------------------------------------------------------------------------------------------------

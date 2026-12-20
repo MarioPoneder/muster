@@ -13,10 +13,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest]
         python: ["3.11", "3.14"]
         tools: ["", ",tools"]
+        # Windows and macOS minutes cost more, so each runs once: the newest Python, with the optional tools.
+        include:
+          - os: windows-latest
+            python: "3.14"
+            tools: ",tools"
+          - os: macos-latest
+            python: "3.14"
+            tools: ",tools"
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:

@@ -49,7 +49,7 @@ Version 0.1.0.
 
 ## On Windows
 
-- MU002 never fires. muster reads POSIX file modes, and Windows keeps access lists, which it does not read. A credential file another account on the machine can read is not reported.
+- MU002 never fires. muster reads POSIX file modes, and Windows keeps access lists, which it does not read. A credential file another account on the machine can read is not reported. A Windows home read with `--home` from Linux or macOS does have its file modes read, as that system gives them: a folder in the home cannot switch MU002 off, and on a file system that keeps no modes (NTFS, FAT) the finding may then say more than is true. An empty `AppData/Roaming` folder does not make a home a Windows one.
 - Agents are looked for where they keep their files on Linux and macOS: under the home folder, `~/.config` and `~/.local/share`. `%APPDATA%` is read for the editors and Claude Desktop. An agent that follows Windows conventions for its own config folder (`%APPDATA%` or `%LOCALAPPDATA%`) and is not one of the five above may be missed or read only in part.
 - Applications are found by their config folder or a program on PATH. Installed application folders, the Start menu and the Microsoft Store are not searched.
 - Claude Code's version comes from its `versions` folder. The program on PATH is a copy of one entry, and muster names the entry of the same size. When no single entry matches, it names the newest and says so.

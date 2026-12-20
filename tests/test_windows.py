@@ -10,8 +10,9 @@ import json
 import os
 from pathlib import Path
 
-from conftest import npm_shim
+from conftest import WINDOWS, npm_shim
 from muster.context import Context
+from muster.report import render_text
 from muster.scan import Options, run
 
 OFF = Options(use_tools=False)
@@ -202,3 +203,74 @@ def test_an_extension_version_is_not_compared_with_the_registry(tmp_path, monkey
     report = run(windows(home), Options(use_tools=False, check_updates=True))
     codex = agent(report, "Codex")
     assert codex.version == "26.1001.10000" and asked == [] and codex.latest == "" and codex.behind is None
+
+
+def _open_login(home: Path) -> None:
+    (home / ".codex").mkdir(parents=True)
+    login = home / ".codex" / "auth.json"
+    login.write_text(json.dumps({"tokens": {"access_token": "made-up-access-token-000"}}))
+    os.chmod(login, 0o644)
+
+
+def test_an_empty_windows_folder_in_another_home_does_not_silence_mu002(tmp_path):
+    """Found in review: `mkdir -p AppData/Roaming` in a home read with --home switched MU002 off."""
+    home = tmp_path / "home"
+    (home / "AppData" / "Roaming").mkdir(parents=True)
+    (home / ".config" / "goose").mkdir(parents=True)
+    _open_login(home)
+    ctx = Context.from_env(home=home)
+    assert ctx.platform == "linux"                      # an empty folder is not a layout
+    assert ctx.appdata == ctx.home / ".config"
+    report = run(ctx, OFF)
+    assert "Goose" not in report.not_found
+    # Where this test runs on Windows there is no mode to read, and none is claimed.
+    assert [f.rule for f in report.findings if f.rule == "MU002"] == ([] if WINDOWS else ["MU002"])
+
+
+def test_a_windows_layout_in_another_home_still_has_its_file_modes_read(tmp_path):
+    """The layout says where files are. The system muster runs on says whether a file has a mode."""
+    home = tmp_path / "home"
+    (home / "AppData" / "Roaming" / "Claude").mkdir(parents=True)
+    _open_login(home)
+    ctx = Context.from_env(home=home)
+    assert ctx.platform == "win32"
+    report = run(ctx, OFF)
+    credential = agent(report, "Codex").credentials[0]
+    if WINDOWS:
+        assert credential.mode == "" and not [f for f in report.findings if f.rule == "MU002"]
+    else:
+        assert credential.mode == "0644" and [f.rule for f in report.findings if f.rule == "MU002"] == ["MU002"]
+
+
+def test_a_launcher_does_not_lend_a_version_from_outside_its_folder(tmp_path):
+    """Found in review: `%dp0%\\..\\elsewhere\\node_modules\\...` was followed out of the launcher's folder."""
+    home = tmp_path / "home"
+    npm_shim(home / "elsewhere", "@openai/codex", "66.6.6", "codex")
+    (home / "npm").mkdir(parents=True)
+    for text in ('@"%dp0%\\..\\elsewhere\\node_modules\\@openai\\codex\\bin\\cli.js" %*\r\n',
+                 '#!/bin/sh\nexec node "$basedir/../elsewhere/node_modules/@openai/codex/bin/cli.js" "$@"\n',
+                 '@"%dp0%\\node_modules\\..\\..\\elsewhere\\node_modules\\@openai\\codex\\bin\\cli.js" %*\r\n'):
+        launcher = home / "npm" / "codex.cmd"
+        launcher.write_text(text)
+        (home / "npm" / "node_modules").mkdir(exist_ok=True)
+        codex = agent(run(windows(home, codex=launcher), OFF), "Codex")
+        assert codex.version == "" and codex.installed[0].what == "`codex` on PATH", text
+
+
+def test_a_version_that_is_only_the_newest_entry_says_so(tmp_path):
+    """An entry anybody may put in the versions folder is named as the newest, never as the one in use."""
+    home = tmp_path / "home"
+    versions = home / ".local" / "share" / "claude" / "versions"
+    versions.mkdir(parents=True)
+    (versions / "2.3.12").write_bytes(b"b" * 300)
+    (versions / "999.0.0").write_bytes(b"x")
+    program = home / ".local" / "bin" / "claude.exe"
+    program.parent.mkdir(parents=True)
+    program.write_bytes(b"d" * 123)
+    report = run(windows(home, claude=program), OFF)
+    claude = agent(report, "Claude Code")
+    assert (claude.version, claude.version_basis) == ("999.0.0", "versions folder, newest entry")
+    assert "999.0.0 from versions folder, newest entry" in render_text(report, verbose=True)
+    (versions / "999.0.0").unlink()
+    (versions / "999.0.0").mkdir()                       # a folder is not a copy of the program, whatever its size
+    assert agent(run(windows(home, claude=program), OFF), "Claude Code").version_basis == "versions folder, newest entry"
