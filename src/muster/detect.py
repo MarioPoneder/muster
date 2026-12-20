@@ -17,7 +17,7 @@ from .context import Context
 from .model import (CRED_EXPIRED, CRED_NONE, CRED_PRESENT, CRED_UNKNOWN, Credential, Evidence, McpServer, Provider,
                     Sessions)
 from .parse import (BASE_URL_KEY, EXPIRY_KEY, MCP_KEYS, REFRESH_KEY, dotted, host_of, is_local_host,
-                    looks_like_inline_secret, read_config, scrub_argv, scrub_endpoint, walk)
+                    looks_like_inline_secret, read_config, scrub_argv, scrub_endpoint, walk, SHOWN_PARTS)
 from .registry import EXTENSION_DIRS, PROVIDER_ENV, PROVIDER_HOSTS, PROVIDER_IDS, Harness
 
 _VERSION = re.compile(r"^v?(\d+\.\d+(?:\.\d+)?(?:[-+.][0-9A-Za-z.]+)?)$")
@@ -169,7 +169,6 @@ def read_configs(ctx: Context, h: Harness) -> tuple[dict[Path, dict], list[str]]
     return parsed, unread
 
 
-_SHOWN_PARTS = 12       # of a command line, in a report
 _READ_PARTS = 2000      # of a command line, when looking for credentials in it
 _FULL_READ = 500_000    # characters of command lines read in full for one agent; past it, known token shapes only
 
@@ -199,7 +198,7 @@ def _scrub_command(command: object, args: object, budget: list[int] | None = Non
     if isinstance(args, list):
         parts += [(f"args[{i}]", str(x)) for i, x in enumerate(args)]
     shown, hits = scrub_argv([text for _, text in parts[:_READ_PARTS]], budget=budget)
-    target = " ".join(shown[:_SHOWN_PARTS]) + (" ..." if len(parts) > _SHOWN_PARTS else "")
+    target = " ".join(shown[:SHOWN_PARTS]) + (" ..." if len(parts) > SHOWN_PARTS else "")
     return target, [parts[i][0] for i in hits]
 
 
@@ -237,7 +236,7 @@ def find_mcp(ctx: Context, parsed: dict[Path, dict]) -> list[McpServer]:
                 # Where in this entry a credential sits, as a key path inside the entry. Never the value.
                 secrets = {dotted(p) for p, v in walk(spec) if p and looks_like_inline_secret(_last_key(p), v)}
                 if url and not command:
-                    target, in_url = scrub_endpoint(url)
+                    target, in_url = scrub_endpoint(url, budget)
                     transport = "http"
                     if in_url:
                         secrets.add(url_key)

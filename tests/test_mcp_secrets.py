@@ -389,11 +389,11 @@ def test_smaller_shapes_from_the_third_review():
 
 
 def test_one_agents_command_lines_are_read_in_full_up_to_a_budget():
-    """Past the budget the shown arguments are still read in full; the rest are searched for known token shapes."""
+    """Past the budget an argument is only searched for known token shapes."""
     budget = [10_000]
     slow = ("@ " * 1000)[:1990]
     shown, hits = scrub_argv(["srv", "--token", PLAIN] + [slow] * 100 + ["--token", PLAIN, SK], budget=budget)
-    assert budget[0] == 0
+    assert budget[0] < 1990                    # no room for another of the slow arguments
     assert shown[2] == REDACTED and PLAIN not in " ".join(shown) and SK not in " ".join(shown)
     assert hits == [2, 105]                    # the plain value after a flag far down is no longer seen; the key is
     began = time.monotonic()

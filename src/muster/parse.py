@@ -79,6 +79,9 @@ _USER_FLAG = re.compile(r"^(-u|--user|--proxy-user)$")
 # follows one is hidden, and reported only when it looks very much like a credential.
 _SECRET_FLAG = re.compile(r"^--?(auth|key|pat|pass|sig|signature|jwt)$", re.IGNORECASE)
 _MORE_SECRET_NAMES = re.compile(r"pwd|passphrase", re.IGNORECASE)
+# Short or common words a name may end in: `--pw`, `--db-pw`, `--creds`, `--license`, `--license-key`. What follows
+# is hidden, and reported only on the stricter test used after `--key`.
+_WEAK_WORD = re.compile(r"(?:^|[_\-.])(?:pw|creds?|licen[sc]e(?:[_\-.]?key)?)$", re.IGNORECASE)
 _NOT_A_SECRET_NAME = re.compile(r"tokeni[sz]", re.IGNORECASE)        # tokenizer, tokenise
 # A name that ends in a key word after another word: `OPENAI_KEY`, `--signing-key`. It may also be `--sort-key`, so
 # what follows is hidden and reported only on the stricter test used after `--key`.
@@ -86,6 +89,17 @@ _KEY_WORD = re.compile(r"[A-Za-z0-9][_\-.](?:key|Key|KEY|pat|PAT)$|[a-z0-9]Key$"
 # `auth` inside a name: `--github-auth`, `GITHUB_AUTH`, `--proxy-auth`. shrapnel 0.3.0 hid what followed such a name,
 # and muster showed shrapnel's target for the agents it reads. `author` and `authority` are not one.
 _AUTH_WORD = re.compile(r"auth(?!or)", re.IGNORECASE)
+# `author`, `authors`, `authority`. `authorization`, `authorize` and `authorised` are not these.
+_AUTHOR_WORD = re.compile(r"author(?!i[sz])", re.IGNORECASE)
+# A flag and nothing else: two dashes, then words of letters. When one stands where the value of a secret flag
+# should be, the secret flag is read as a switch and this one is shown. A digit, a mark or a single dash keeps a
+# word hidden there, because a credential can start with a dash.
+_BARE_FLAG = re.compile(r"^--[A-Za-z]+(?:-[A-Za-z]+){0,8}$")
+# A switch that turns logging in off takes no value: `--no-auth`, `--disable-auth`, `--skip-auth`. Only these
+# words; `--no-token`, `--no-token-cache` and other names still hide what follows.
+_NEGATED_FLAG = re.compile(r"^--(?:no|disable|skip|without)[_\-](?:auth|authn|authentication|authorization|login)$",
+                           re.IGNORECASE)
+_SWITCH = re.compile(r"^--?[A-Za-z][A-Za-z0-9_\-]*=(?:true|false|yes|no|on|off)$", re.IGNORECASE)   # `--auth=false`
 # What is certainly a flag and not a value: `--word`, or one letter after one dash.
 _FLAG = re.compile(r"^(--[A-Za-z][A-Za-z0-9_\-]*|-[A-Za-z])$")
 _FLAG_NAME = re.compile(r"^--?[A-Za-z][A-Za-z0-9_\-]*$")
@@ -128,7 +142,12 @@ _ABOUT_FLAG = re.compile(r"^--(no|skip|disable|enable|use|with|without|allow|req
 _VARIABLE_LIKE = re.compile(r"^\$[A-Za-z_][A-Za-z0-9_]*$|^%[A-Za-z_][A-Za-z0-9_]*%$")
 # What a credential is not: a date, a number, a path, a URL.
 _NOT_A_CREDENTIAL = re.compile(r"^\d{4}-\d\d-\d\d([T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)?)?$|^\d+(\.\d+)?$"
-                               r"|^[A-Za-z]:[\\/]|^\\\\|^\.\.?[\\/]|^~|^/|^[A-Za-z][A-Za-z0-9+.\-]*://")
+                               r"|^[A-Za-z]:[\\/]|^\\\\|^\.\.?[\\/]|^~|^/|^[A-Za-z][A-Za-z0-9+.\-]*://"
+                               # an AWS resource name says where a secret or a key is kept
+                               r"|^arn:aws[a-z\-]{0,10}:[a-z0-9\-]{1,40}:[a-z0-9\-]{0,30}:\d{0,12}:[A-Za-z0-9_.:/+=,@\-]{1,400}$")
+# Under a name that ends in `id` (`--secret-id`, `--key-id`) a UUID is the name of a thing and not the thing.
+_ID_NAME = re.compile(r"[_\-.]id$|[a-z]I[dD]$|_ID$")
+_UUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 # A value that points at a credential kept somewhere else. The whole value has to be the pointer, and each form
 # is spelled out and cannot be mistaken: a looser test here would show a real value that happens to start the
 # same way. `$NAME` and `%NAME%` are left out for that reason. A password can look like either, so they stay
@@ -152,6 +171,14 @@ _PAIR = re.compile(
     r"(?:(?P<q>[\"'])(?P<quoted>(?:(?!(?P=q)).){0,2000})(?P=q)"
     r"|(?P<bare>\$?\{\{[^{}\n]{1,80}\}\}|[\"']?(?:(?:Bearer|Basic|Token|Digest)\s+)?[^\s\"';&]{1,2000}))",
     re.IGNORECASE)
+# `"key": "value"` with both in quotes, as in a JSON blob given as one argument, under a name the pattern above
+# does not know. The name is tested by _dull_key_name() below.
+_QUOTED_PAIR = re.compile(r"(?P<open>[\"'])(?P<name>[A-Za-z0-9_.\-]{1,40})(?P=open)(?P<sep>\s{0,3}:\s{0,3})"
+                          r"(?P<q>[\"'])(?P<quoted>(?:(?!(?P=q)).){1,2000})(?P=q)")
+# What closes a JSON object or list after a value without quotes: `{"tokens": 5}`.
+_CLOSING = re.compile(r"[}\]),]+$")
+# `user:password@tcp(host:3306)/db`, as Go's database drivers write an address. It has no `://` in it.
+_DSN = re.compile(r"(?<![A-Za-z0-9_.\-/:@])([A-Za-z0-9_.\-]{1,64}):([^\s\"']{1,400})@(?=(?:tcp[46]?|udp|unix|unixgram)\()")
 # A command line cut into words and the spaces between them. Quotes inside a word belong to it, as in a shell.
 _SPACE = re.compile(r"\s")
 _LINE_GOES_ON = re.compile(r"\\\r?\n")
@@ -178,13 +205,36 @@ def _secret_flag(name: str) -> bool:
     """True when a flag is called after a credential. This decides hiding, by the name alone. It is never
     narrower than the rule of the first release, which hid whatever followed a flag with such a word in it."""
     return bool(SECRET_NAME.search(name) or _MORE_SECRET_NAMES.search(name) or _SECRET_FLAG.match(name)
-                or _KEY_WORD.search(name) or _AUTH_WORD.search(name))
+                or _KEY_WORD.search(name) or _AUTH_WORD.search(name) or _WEAK_WORD.search(name))
 
 
 def _weak_name(name: str) -> bool:
     """A name that hides what follows it but is a common word: `--key`, `--auth`, `--sort-key`."""
-    return bool(_SECRET_FLAG.match(name) or (_KEY_WORD.search(name) or _AUTH_WORD.search(name))
+    return bool(_SECRET_FLAG.match(name) or (_KEY_WORD.search(name) or _AUTH_WORD.search(name) or _WEAK_WORD.search(name))
                 and not SECRET_NAME.search(name) and not _MORE_SECRET_NAMES.search(name))
+
+
+def _dull_key_name(name: str) -> bool:
+    """A key in a JSON blob that is a common word and may hold a credential: `key`, `pw`, `auth`, `signingKey`."""
+    return _secret_flag(name) or bool(_SECRET_FLAG.match("--" + name))
+
+
+def _takes_no_value(flag: str) -> bool:
+    """A secret-sounding flag that is a switch: `--no-auth`, `--auth=false`. The next argument is not its value."""
+    return bool(_NEGATED_FLAG.match(flag) or _SWITCH.match(flag))
+
+
+def _only_an_author(flag: str) -> bool:
+    """`--author`, `--authority`: a flag with no secret-sounding word in it but the `auth` of `author`."""
+    return bool(_FLAG_NAME.match(flag) and _AUTHOR_WORD.search(flag) and not _secret_flag(flag)
+                and not _S030_SECRET_NAME.search(_AUTHOR_WORD.sub("", flag)))
+
+
+def _not_a_value(before: str, part: str) -> bool:
+    """True when `part` is not the value of the secret-sounding flag `before`: that flag takes none, or is only
+    `--author`, or `part` is itself a flag and nothing else. The rules of the earlier releases hid `part` in all
+    three cases. They are the only places where less is hidden than those rules hid."""
+    return bool(_BARE_FLAG.match(part)) or _takes_no_value(before) or _only_an_author(before)
 
 
 def _secret_name(name: str) -> bool:
@@ -232,7 +282,7 @@ def _in_secret_place(name: str, value: str, strict: bool = False) -> tuple[str, 
     bare = bare.strip()
     if bare == REDACTED or is_pointer(bare) or (not strict and (not bare or _harmless(name, bare))):
         return value, False
-    if _ABOUT_FLAG.search(name):
+    if _ABOUT_FLAG.search(name) or (_ID_NAME.search(name) and _UUID.match(bare)):
         return quote + REDACTED + quote, bool(SECRET_VALUE.match(bare) or SECRET_INSIDE.search(bare))
     return quote + REDACTED + quote, _likely_token(bare) if _weak_name(name) else _credential(bare)
 
@@ -307,9 +357,9 @@ def _urls(text: str) -> tuple[str, bool]:
     return "".join(shown), hit
 
 
-def _long_url(url: str) -> tuple[str, bool] | None:
+def _long_url(url: str, whatever_its_length: bool = False) -> tuple[str, bool] | None:
     """A URL of more than MAX_ARGUMENT characters: its scheme and host, then its length, as for an argument."""
-    if len(url) <= MAX_ARGUMENT:
+    if len(url) <= MAX_ARGUMENT and not whatever_its_length:
         return None
     scheme, host = host_of(url)
     head = f"{scheme}://{host}/" if host else ""
@@ -325,11 +375,17 @@ def scrub_url(url: str) -> str:
     return _stricter(url, _s030_url(url), shown, lambda text: _urls(text)[0])
 
 
-def scrub_endpoint(url: str) -> tuple[str, bool]:
+def scrub_endpoint(url: str, budget: list[int] | None = None) -> tuple[str, bool]:
     """The URL of a server reached over HTTP, read as an argument is: `;api_key=...` and `/token=...` in its path
-    go too. (shown, whether it carried a credential)"""
+    go too. (shown, whether it carried a credential)
+
+    `budget` is the one scrub_argv() takes. Past it, a URL comes back as its scheme, its host and its length."""
     if (long := _long_url(url)) is not None:
         return long
+    if budget is not None:
+        if len(url) > budget[0]:
+            return _long_url(url, whatever_its_length=True)
+        budget[0] -= len(url)
     shown, hit = scrub_arg(url)
     shown = _stricter(url, _v010_url(url), shown, lambda text: scrub_arg(text)[0])
     return _stricter(url, _s030_url(url), shown, lambda text: scrub_arg(text)[0]), hit or url_has_secret(url)
@@ -364,14 +420,28 @@ def _scrub_pairs(text: str) -> tuple[str, bool]:
             return m.group(0)
         if not _secret_name(m.group("name")):
             return m.group(0)                               # `tokenizer`
+        # After a name in quotes, a value without quotes is JSON: what closes the object is not part of it.
+        closing = _CLOSING.search(value) if m.group("open") and not quoted else None
+        tail = closing.group(0) if closing and closing.start() > 0 and not re.search(r"[{\[(]", value) else ""
+        value = value[: len(value) - len(tail)]
         shown, found = _in_secret_place(m.group("name"), value)
         if shown == value:
             return m.group(0)
         hit = hit or found
         quote = m.group("q") or ""
-        return f"{m.group('open')}{m.group('name')}{m.group('open')}{sep}{quote}{REDACTED}{quote}"
+        return f"{m.group('open')}{m.group('name')}{m.group('open')}{sep}{quote}{REDACTED}{quote}{tail}"
 
-    return _PAIR.sub(pair, text), hit
+    def quoted_pair(m: re.Match) -> str:
+        nonlocal hit
+        if not _dull_key_name(m.group("name")) or _NOT_A_SECRET_NAME.search(m.group("name")):
+            return m.group(0)
+        shown, found = _in_secret_place(m.group("name"), m.group("quoted"))
+        if shown == m.group("quoted"):
+            return m.group(0)
+        hit = hit or found
+        return f"{m.group('open')}{m.group('name')}{m.group('open')}{m.group('sep')}{m.group('q')}{REDACTED}{m.group('q')}"
+
+    return _QUOTED_PAIR.sub(quoted_pair, _PAIR.sub(pair, text)), hit
 
 
 def _scrub_schemes(text: str) -> tuple[str, bool]:
@@ -404,7 +474,16 @@ def _scrub_inside(text: str) -> tuple[str, bool]:
         hit = True
         return REDACTED
 
+    def dsn(m: re.Match) -> str:
+        nonlocal hit
+        if is_pointer(m.group(2)) or m.group(2) == REDACTED:
+            return m.group(0)
+        hit = hit or (len(m.group(2)) >= 3 and not INDIRECT.match(m.group(2)))
+        return f"{m.group(1)}:{REDACTED}@"
+
     text = _URL.sub(url, text)
+    if "@" in text and "(" in text:                             # the pattern is slow on text with neither in it
+        text = _DSN.sub(dsn, text)
     text, in_pair = _scrub_pairs(text)
     text = SECRET_INSIDE.sub(shape, text)
     text, in_scheme = _scrub_schemes(text)
@@ -543,7 +622,10 @@ def scrub_arg(text: str, depth: int = 0, script: bool = False, header: bool = Tr
 # The rules of the first release (0.1.0), kept word for word and on their own, so that a change to the patterns
 # above cannot move them. For every argument of a command line, and for a URL, the scrubber works out what these
 # rules would have shown next to its own answer, and the stricter of the two is shown. So nothing the first release
-# hid comes back. The one exception is an argument that is, as a whole, one of the pointers above.
+# hid comes back. There are two exceptions. One is an argument that is, as a whole, one of the pointers above. The
+# other is an argument the old rules hid only because it came after a secret-sounding flag, where _not_a_value()
+# says it is not that flag's value: `free` holds the positions of those, and at them the old rules read the
+# argument as if no flag stood before it.
 
 _V010_SECRET_NAME = re.compile(
     r"(TOKEN|SECRET|PASSWORD|PASSWD|API[_-]?KEY|ACCESS[_-]?KEY|PRIVATE[_-]?KEY|CREDENTIAL|BEARER|COOKIE|AUTHORIZATION)",
@@ -580,13 +662,13 @@ def _v010_url(url: str) -> str:
     return head + sep + "/".join([parts[0]] + [REDACTED if _V010_TOKEN_LIKE.match(x) else x for x in parts[1:]])
 
 
-def _v010_argv(parts: list[str]) -> list[str]:
+def _v010_argv(parts: list[str], free: frozenset[int] = frozenset()) -> list[str]:
     out: list[str] = []
     hide = False
-    for p in parts:
-        if hide:
+    for k, p in enumerate(parts):
+        hidden, hide = hide and k not in free, False
+        if hidden:
             out.append(REDACTED)
-            hide = False
         elif _V010_SECRET_VALUE.match(p) or _V010_TOKEN_LIKE.match(p):
             out.append(REDACTED)
         elif "=" in p and _v010_inline_secret(*p.split("=", 1)):
@@ -619,13 +701,13 @@ def _s030_inline_secret(key: str, value: str) -> bool:
     return bool(_S030_SECRET_NAME.search(key) and len(v) >= 12 and " " not in v)
 
 
-def _s030_argv(parts: list[str]) -> list[str]:
+def _s030_argv(parts: list[str], free: frozenset[int] = frozenset()) -> list[str]:
     out: list[str] = []
     hide = False
-    for a in parts:
-        if hide:
+    for k, a in enumerate(parts):
+        hidden, hide = hide and k not in free, False
+        if hidden:
             out.append(REDACTED)
-            hide = False
             continue
         if "=" in a:
             k, _, v = a.partition("=")
@@ -683,23 +765,22 @@ def _no_less_than_v010(part: str, old: str, new: str, depth: int) -> str:
     return _stricter(part, old, new, lambda text: scrub_arg(text, depth)[0])
 
 
-SHOWN_PARTS = 12           # the arguments a report shows of one entry; they are always read in full
+SHOWN_PARTS = 12           # the arguments a report shows of one entry
 
 
 def scrub_argv(parts: list[str], depth: int = 0, budget: list[int] | None = None) -> tuple[list[str], list[int]]:
     """A command line with credentials taken out, and the positions they were taken from.
 
     `budget` is how many characters of command lines are still to be read in full, shared by the entries of one
-    agent. Past it, an argument after the first SHOWN_PARTS is only searched for known token shapes, and comes back
-    as its length. Reading in full costs more for some shapes of text than for others, and a config file can hold
-    thousands of entries.
+    agent. Past it, an argument is only searched for known token shapes, and comes back as its length. Reading in
+    full costs more for some shapes of text than for others, and a config file can hold thousands of entries.
     """
     full = len(parts)
     if budget is not None and depth == 0:
         used = 0
         for k, part in enumerate(parts):
             cost = min(len(part), MAX_ARGUMENT + 1)
-            if k >= SHOWN_PARTS and used + cost > budget[0]:
+            if used + cost > budget[0]:
                 full = k
                 break
             used += cost
@@ -707,8 +788,9 @@ def scrub_argv(parts: list[str], depth: int = 0, budget: list[int] | None = None
     out, hits = _scrub_argv(parts[:full], depth)
     if depth == 0:          # inside a script the first release showed everything, so there is no floor to hold
         read = parts[:full]
-        out = [_no_less_than_v010(part, old, new, depth) for part, old, new in zip(read, _v010_argv(read), out)]
-        out = [_no_less_than_v010(part, old, new, depth) for part, old, new in zip(read, _s030_argv(read), out)]
+        free = frozenset(k for k in range(1, len(read)) if _not_a_value(read[k - 1], read[k]))
+        out = [_no_less_than_v010(part, old, new, depth) for part, old, new in zip(read, _v010_argv(read, free), out)]
+        out = [_no_less_than_v010(part, old, new, depth) for part, old, new in zip(read, _s030_argv(read, free), out)]
     for k in range(full, len(parts)):
         out.append(f"<{len(parts[k])} characters>")
         if SECRET_INSIDE.search(parts[k]):
@@ -732,17 +814,19 @@ def _scrub_argv(parts: list[str], depth: int) -> tuple[list[str], list[int]]:
         mysql = mysql or re.sub(r"\.exe$", "", re.split(r"[\\/]", inner)[-1].lower()) in _MYSQL
         after_script_flag = i > 0 and bool(_SCRIPT_FLAG.match(parts[i - 1].strip("\"'")))
         waiting, expect = expect, None
+        if waiting is not None and waiting[0] == "secret" and _BARE_FLAG.match(inner):
+            waiting = None      # `--token --verbose`: a flag where the value should be, so `--token` is a switch here
         if waiting is not None and (waiting[0] == "secret" or not _FLAG.match(inner)):
             kind, flag = waiting
             if kind == "secret":
                 shown, hit = _in_secret_place(flag, part, strict=depth == 0)
                 if inner.startswith("-"):
-                    # A flag where the value should be: `--no-auth --token VALUE` read with `--no-auth` taking a
-                    # value. It is hidden, and so is the word after it.
+                    # A word with a dash in front that is not plainly a flag: `-Q`, `--x9`. It may be the value,
+                    # or a flag whose own value comes next. It is hidden, and so is the word after it.
                     expect = ("secret", flag)
             elif kind == "header" and flag.startswith("--") and _HEADER_NAME.match(inner):
-                shown, hit = part, False                        # `--headers Name value`: the value comes next
-                expect = ("header value", inner)
+                shown, hit = scrub_arg(part, depth)             # `--headers Name value`: the value comes next
+                expect = ("header value", inner)                # (a token where the name should be is no name)
             elif kind == "header":
                 shown, hit = scrub_header(part, depth + 1)
             elif kind == "header value":
@@ -760,7 +844,7 @@ def _scrub_argv(parts: list[str], depth: int) -> tuple[list[str], list[int]]:
                     expect = ("header", inner)
                 elif _USER_FLAG.match(inner):
                     expect = ("user", inner)
-                elif _secret_flag(inner):
+                elif _secret_flag(inner) and not _takes_no_value(inner):
                     expect = ("secret", inner)
             elif i == 0 and _SPACE.search(inner) and (tail := inner.split()) and _FLAG_NAME.match(last := tail[-1]):
                 # `"command": "srv --token"` with the value in `args`.
@@ -768,7 +852,7 @@ def _scrub_argv(parts: list[str], depth: int) -> tuple[list[str], list[int]]:
                     expect = ("header", last)
                 elif _USER_FLAG.match(last):
                     expect = ("user", last)
-                elif _secret_flag(last):
+                elif _secret_flag(last) and not _takes_no_value(last):
                     expect = ("secret", last)
             elif i > 0 and _SLASH_FLAG.match(inner) and _secret_flag(inner):
                 expect = ("secret", inner)                      # `/token VALUE`, a Windows program's flag
