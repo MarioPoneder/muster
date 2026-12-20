@@ -68,6 +68,7 @@ def _agent(ctx: Context, h: Harness, opts: Options, findings: list[Finding], shr
     evidence, version, basis = detect.find_install(ctx, h, opts.run_version)
     if not evidence:
         return None
+    detect.check_folders(ctx, h)        # a folder that may not be listed: the roll call names the agent as not read
     agent = Agent(id=h.id, name=h.name, vendor=h.vendor, depth=h.depth, basis=h.basis, note=h.note,
                   installed=evidence, version=version, version_basis=basis)
     parsed, agent.unread_files = detect.read_configs(ctx, h)
@@ -149,8 +150,10 @@ def run(ctx: Context, opts: Options | None = None, progress: Progress | None = N
     opts = opts or Options()
     findings: list[Finding] = []
     notes: list[str] = []
+    incomplete: list[str] = []      # what could not be read. A report with any of these cannot vouch for the machine.
     versions = tools.versions() if opts.use_tools else {}
-    have = {name for name, version in versions.items() if version != "not installed"}
+    have = {name for name, version in versions.items() if version not in ("not installed", tools.BROKEN)}
+    incomplete += [f"{name} is installed and could not be loaded" for name, v in versions.items() if v == tools.BROKEN]
     use_shrapnel = "shrapnel" in have
     use_blackbox = "blackbox" in have and opts.sessions > 0
     use_subtext = "subtext" in have
@@ -173,11 +176,11 @@ def run(ctx: Context, opts: Options | None = None, progress: Progress | None = N
         spent.append((name, now - phase_began))
         phase_began = now
 
-    shrapnel_results, shrapnel_profiles = {}, {}
+    shrapnel_results, shrapnel_profiles, shrapnel_unread = {}, {}, []
     if use_shrapnel:
         say("shrapnel is reading agent settings")
-        shrapnel_results, shrapnel_profiles, n = tools.run_shrapnel(ctx)
-        notes += n
+        shrapnel_results, shrapnel_profiles, n, shrapnel_unread = tools.run_shrapnel(ctx)
+        incomplete += n
         done += 1
         phase_end("shrapnel")
 
@@ -185,8 +188,13 @@ def run(ctx: Context, opts: Options | None = None, progress: Progress | None = N
     not_found: list[str] = []
     for h in HARNESSES:
         say(f"looking for {h.name}")
-        agent = _agent(ctx, h, opts, findings, shrapnel_profiles.get(h.shrapnel) if h.shrapnel else None,
-                       shrapnel_results.get(h.shrapnel) if h.shrapnel else None)
+        try:
+            agent = _agent(ctx, h, opts, findings, shrapnel_profiles.get(h.shrapnel) if h.shrapnel else None,
+                           shrapnel_results.get(h.shrapnel) if h.shrapnel else None)
+        except Exception as exc:  # noqa: BLE001 - one agent that cannot be read must not end the roll call
+            incomplete.append(f"{h.name} could not be read: {type(exc).__name__}")
+            done += 1
+            continue
         if agent is None:
             not_found.append(h.name)
         else:
@@ -198,20 +206,25 @@ def run(ctx: Context, opts: Options | None = None, progress: Progress | None = N
     if use_blackbox:
         say("blackbox is listing session logs")
         blackbox_results, n = tools.run_blackbox(ctx, opts.sessions, say)
-        notes += n
+        incomplete += n
         done += 1
         phase_end("blackbox")
     subtext_results = {}
     if use_subtext:
         say("subtext is reading instruction files")
-        subtext_results, n = tools.run_subtext(ctx, say)
+        subtext_results, n, wrong = tools.run_subtext(ctx, say)
         notes += n
+        incomplete += wrong
         done += 1
         phase_end("subtext")
 
     by_id = {h.id: h for h in HARNESSES}
+    unread_here: set[str] = set()
     for agent in agents:
         h = by_id[agent.id]
+        for shown in agent.unread_files:
+            incomplete.append(f"{agent.name}: {shown} could not be parsed, so what it sets is not in this report")
+            unread_here.add(shown)
         if h.shrapnel and h.shrapnel in shrapnel_results:
             result = shrapnel_results[h.shrapnel]
             agent.tools.append(result)
@@ -229,15 +242,24 @@ def run(ctx: Context, opts: Options | None = None, progress: Progress | None = N
         if agent.name in subtext_results:
             agent.tools.append(subtext_results[agent.name])
 
+    # shrapnel reads files muster does not: a project's settings, managed policy, plugins.
+    for shown in shrapnel_unread:
+        if shown not in unread_here:
+            incomplete.append(f"shrapnel: {shown} could not be parsed, so what it sets is not in this report")
+            unread_here.add(shown)
+
     if opts.check_updates:
-        checked = 0
+        checked = unanswered = 0
         for agent in agents:
             registry, name = by_id[agent.id].package
             if not (agent.version and name):
                 continue
+            if agent.version_basis == "extension folder":
+                continue    # an editor extension has its own version numbers, not those of the registry package
             say(f"asking the {registry} registry about {name}")
             agent.latest = updates.latest(registry, name)
             checked += 1
+            unanswered += not agent.latest
             if agent.latest:
                 agent.behind = detect._newer(agent.latest, agent.version)
                 if agent.behind:
@@ -245,6 +267,11 @@ def run(ctx: Context, opts: Options | None = None, progress: Progress | None = N
                         "MU007", Severity.LOW, agent.name, f"Version {agent.version} is behind {agent.latest}",
                         f"Read from the {registry} registry entry for {name}. Agent releases often carry security fixes."))
         notes.append(f"update check asked the public registries about {checked} package name{'s' if checked != 1 else ''}")
+        if unanswered:
+            # A note, and not something that could not be read: the machine was read in full, and being offline
+            # is a normal state. It must not turn a `--fail-on` verdict into "not everything was read".
+            notes.append(f"the update check got no answer for {unanswered} of {checked} package "
+                         f"name{'s' if checked != 1 else ''}, so those versions are not compared")
         done += 1
         phase_end("update check")
 
@@ -262,6 +289,8 @@ def run(ctx: Context, opts: Options | None = None, progress: Progress | None = N
         host=platform.system(),
         project=ctx.project.name if ctx.project else None,
         agents=agents, not_found=not_found, findings=findings, tools=versions, notes=notes,
+        # The tools may name a path in full. The home folder is shown as ~ here as everywhere else.
+        incomplete=[ctx.show_text(line) for line in incomplete],
     ))
 
 

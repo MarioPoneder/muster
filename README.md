@@ -75,8 +75,11 @@ Mini-Agent   unknown  present (plain text)        MiniMax                       
 Deep Code    unknown  present (plain text)        DeepSeek                        0  1 medium                 -        -
 Cline        3.10.0   unknown                     not set                         0  no findings              -        -
 Goose        unknown  none found                  Anthropic                       1  2 medium                 -        clean
-Kiro         unknown  unknown                     Amazon (Kiro)                   0  no findings              -        -
+Kiro         unknown  unknown                     Amazon (Kiro)                   0  1 file not read          -        -
 Qwen Code    unknown  expired                     Alibaba (Qwen)                  0  1 low                    -        -
+
+Not read. This report is incomplete, and a clean row may not be a clean agent:
+  Kiro: ~/.kiro/settings/mcp.json could not be parsed, so what it sets is not in this report
 
 Findings
   medium   MU001  Deep Code: Credential in plain text under `env.API_KEY`  [~/.deepcode/settings.json]
@@ -107,11 +110,13 @@ still works.
 
 Names and values come from files other programs wrote. Control characters (escape sequences, a line break inside a name), format characters (bidirectional overrides, zero-width characters, tag characters) and lone surrogates are spelled out, as `<U+001B>`, in the terminal, the page and the JSON. Letters are kept, look-alikes included. Output sent to a pipe or a file is UTF-8, on Windows too, unless `PYTHONIOENCODING` says otherwise.
 
+When something could not be read, the report says so under the table: a config file that does not parse, an agent whose folder may not be entered, one of the three tools raising, a session log blackbox could not read. The row of an agent with an unparsed file says `1 file not read` where it would have said `no findings`. With `--fail-on`, such a report exits 2, and standard error says `exit status 2: 1 thing could not be read`; a mistyped option also exits 2, and says `usage error`.
+
 ## The columns
 
 | Column | Where it comes from |
 | --- | --- |
-| Version | Package metadata on disk: an npm `package.json`, a Python `dist-info`, an install path, an editor extension folder, a macOS `Info.plist`. Not by running the agent, unless you pass `--run-version` |
+| Version | Package metadata on disk: an npm `package.json` (found through the `.cmd` launcher on Windows), a Python `dist-info`, an install path, a `versions` folder, an editor extension folder, a macOS `Info.plist`. Not by running the agent, unless you pass `--run-version` |
 | Credential | Whether a login file exists, its key names, expiry time and file mode; which provider variables are set; on macOS, whether a keychain item exists (muster asks for the item, never the password) |
 | Provider | The agent's default, replaced by any endpoint set in config or environment. An agent pointed at another vendor's API shows that vendor |
 | MCP | Servers in the agent's user-level config |
@@ -152,7 +157,7 @@ muster's own rules. shrapnel, blackbox and subtext keep theirs.
 | MU005 | high | The agent holds a credential and can act without asking (needs shrapnel) |
 | MU006 | medium | An MCP server is reached over plain HTTP |
 | MU007 | low | The installed version is behind the latest release (needs `--check-updates`) |
-| MU008 | info | A config file is present and could not be read |
+| MU008 | info | A config file is present and could not be read. It is also named under "Not read" in every report |
 
 ## Which agents
 
@@ -168,7 +173,7 @@ muster's own rules. shrapnel, blackbox and subtext keep theirs.
 
 A note on MiniMax and DeepSeek. MiniMax ships two harnesses of its own. DeepSeek ships none: the tools that carry its name are community projects. Both are far more often a provider behind another agent, which is why the Provider column exists.
 
-Adding an agent is one entry in [`src/muster/registry.py`](src/muster/registry.py). Corrections to paths are very welcome. No entry has been checked against a real install yet.
+Adding an agent is one entry in [`src/muster/registry.py`](src/muster/registry.py). Corrections to paths are very welcome. Five entries have been checked against a real install, on Windows: Claude Code, Codex, Cursor, VS Code with Copilot and opencode. The rest have not.
 
 ## Everyday use
 
@@ -179,8 +184,8 @@ muster --check-updates         # also compare versions with npm and PyPI
 muster serve                   # the local page
 muster report -o roll.html     # the page as a file
 muster report --format json    # the data
-muster --home /mnt/laptop/home # read another home folder, such as a disk image
-muster --fail-on medium        # exit 1 on a muster finding at or above medium
+muster --home /mnt/laptop/home # read another home folder, such as a disk image, from any system
+muster --fail-on medium        # exit 1 on a muster finding at or above medium, 2 if something could not be read
 muster rules                   # list the rules
 ```
 

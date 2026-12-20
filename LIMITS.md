@@ -30,7 +30,7 @@ Version 0.1.0.
 | A name or value in a config file cannot steer the terminal, forge a line or stop a report | Names holding escape sequences, line breaks, bidirectional controls and a lone surrogate, checked against text, HTML and JSON output (`tests/test_untrusted_text.py`) | Good for control and format characters, on Linux and Windows. Letters that show nothing (Hangul fillers, variation selectors) and look-alike letters are kept, and it says nothing about misleading words |
 | The local page cannot be reached or scripted from outside | Tests for the token, the Host check, read-only methods and the content policy | Fair. No outside review yet |
 | It works on macOS | Path logic only, with a faked keychain and application bundle | Weak. Version 0.1.0 was built and run on Linux |
-| It works on Windows | Nothing | Untested |
+| It works on Windows | The test suite runs on Windows in CI. Claude Code, Codex, Cursor, VS Code with Copilot and opencode were read on one real Windows 11 machine: found, version, credential, MCP servers, session count | Fair for those five. For the rest, see "On Windows" below |
 
 ## Pinned limits
 
@@ -47,8 +47,23 @@ Version 0.1.0.
 | 9 | An agent pointed at a local proxy shows the proxy, not the provider behind it | `local (localhost)` | `test_a_local_proxy_hides_the_provider` |
 | 10 | Project-level config is not read by muster for inventory-depth agents | Servers set in a repository's own config are missing | `test_project_config_is_not_read_for_inventory_agents` |
 
+## On Windows
+
+- MU002 never fires. muster reads POSIX file modes, and Windows keeps access lists, which it does not read. A credential file another account on the machine can read is not reported. A Windows home read with `--home` from Linux or macOS does have its file modes read, as that system gives them: a folder in the home cannot switch MU002 off, and on a file system that keeps no modes (NTFS, FAT) the finding may then say more than is true. An empty `AppData/Roaming` folder does not make a home a Windows one.
+- Agents are looked for where they keep their files on Linux and macOS: under the home folder, `~/.config` and `~/.local/share`. `%APPDATA%` is read for the editors and Claude Desktop. An agent that follows Windows conventions for its own config folder (`%APPDATA%` or `%LOCALAPPDATA%`) and is not one of the five above may be missed or read only in part.
+- Applications are found by their config folder or a program on PATH. Installed application folders, the Start menu and the Microsoft Store are not searched.
+- Claude Code's version comes from its `versions` folder. The program on PATH is a copy of one entry, and muster names the entry of the same size. When no single entry matches, it names the newest and says so.
+
 ## Not pinned, and still true
 
+- MU001 goes by the name of a key and the shape of its value. A key whose name ends in a word such as `Date`, `Expiry`, `Path`, `File`, `Command` or `Name` is taken to describe a credential, not to hold one, so a credential kept under such a name is not reported unless its shape is one muster knows. A value that is a date, a pointer (`${NAME}`, `${input:id}`, `%NAME%`, `$env:NAME`, `op://...`), or plainly a file path (it ends in a file extension, or sits under a folder such as `C:\Users`) is not reported either. An address under a name ending in `Url`, `Uri` or `Endpoint` is not reported unless a credential is in it: `postgres://admin:PASSWORD@db/x` is reported under any name, and so is a value with a known token shape inside it. A credential that looks exactly like a file path (`..\a\b.txt`) is missed. `${NAME:-default}` with a default is reported, because the default is then the credential. None of this changes what is hidden in a command line muster shows: that is decided by the wider rule, as before.
+- A package.json counts as a program's own only when it is the npm package the registry names, is named after the program, or lists the command in its `bin` table. An Electron application whose package.json has another name shows no version.
+- A version read from an editor extension's folder is the extension's own. `--check-updates` does not compare it with the npm or PyPI package, whose numbers mean something else.
+- "Not read" lists what muster knows it could not read: a config file that does not parse, an agent whose folder raised, one of the three tools that raised or is installed and cannot be loaded, a session log blackbox read nothing from or skipped lines in, and, for versions of blackbox that say so, an agent whose sessions it could not list, a script it could not follow and events it could not check against its rules; an instruction file subtext could not open. It cannot list what it did not know to look for, and a file that parses and means something else to the agent than to muster is not on it.
+- A session log that holds no events (a summary line, a file snapshot, or nothing) was read, and is not on the list. Only a log that cannot be opened or does not parse is. An update check that got no answer is a note in `--verbose`, on the page and in the JSON, and not on the list either: being offline does not make `--fail-on` exit 2.
+- Not on the list: a credential file that does not parse (it is still counted as a credential, and its expiry is not read), a sessions folder that cannot be listed (the count is then zero), and the arguments of an MCP entry past the two-thousandth.
+- With `--fail-on`, exit status 2 means something could not be read, whatever was found. A usage error exits 2 as well: standard error then says `usage error`, and for an unread file `exit status 2: 1 thing could not be read`. Status 0 and 1 are verdicts on a whole reading. shrapnel, blackbox and subtext use the same three values. Without `--fail-on` muster exits 0 as before: a roll call with one file it cannot parse is still a roll call.
+- `--fail-on` looks at muster's own findings. A critical finding from shrapnel, blackbox or subtext does not change the exit status.
 - An agent that is not in the registry is invisible. `muster agents` lists what is looked for.
 - Settings given on the command line (`--dangerously-skip-permissions`, `--yolo`), by a managed policy server, or stored in an application database are not seen.
 - A variable set in a shell profile and not in the shell muster runs from is not seen.

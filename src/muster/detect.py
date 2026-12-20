@@ -6,9 +6,10 @@ memory for their key names and expiry times; the values are never kept, printed 
 
 from __future__ import annotations
 
-import json
+import os
 import plistlib
 import re
+import stat
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
@@ -16,8 +17,9 @@ from pathlib import Path
 from .context import Context
 from .model import (CRED_EXPIRED, CRED_NONE, CRED_PRESENT, CRED_UNKNOWN, Credential, Evidence, McpServer, Provider,
                     Sessions)
-from .parse import (BASE_URL_KEY, EXPIRY_KEY, MCP_KEYS, REFRESH_KEY, dotted, host_of, is_local_host,
-                    looks_like_inline_secret, read_config, scrub_argv, scrub_endpoint, walk, SHOWN_PARTS)
+from .parse import (BASE_URL_KEY, EXPIRY_KEY, MAX_BYTES, MCP_KEYS, REFRESH_KEY, dotted, host_of, is_local_host,
+                    is_plain_credential, looks_like_inline_secret, read_config, scrub_argv, scrub_endpoint, walk,
+                    SHOWN_PARTS)
 from .registry import EXTENSION_DIRS, PROVIDER_ENV, PROVIDER_HOSTS, PROVIDER_IDS, Harness
 
 _VERSION = re.compile(r"^v?(\d+\.\d+(?:\.\d+)?(?:[-+.][0-9A-Za-z.]+)?)$")
@@ -27,19 +29,88 @@ _SESSION_CAP = 5000
 
 # -- installed and version ---------------------------------------------------------------------------------------
 
-def _package_json(real: Path, want: str) -> tuple[str, str] | None:
-    """(name, version) from the npm package a binary belongs to."""
+def _package_json(real: Path, want: str, names: frozenset[str] = frozenset(), command: str = "",
+                  ) -> tuple[str, str] | None:
+    """(name, version) from the package a program belongs to.
+
+    `want` is the npm package it must be. Without one, the package has to own the program: it is named after
+    it (`names`), or its `bin` table has the command (`@kilocode/cli` installs `kilo`). A package.json that
+    merely sits in a folder above the program, such as one in the home folder, does not lend it a version.
+    """
     for parent in list(real.parents)[:7]:
         candidate = parent / "package.json"
         if candidate.is_file():
-            try:
-                data = json.loads(candidate.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
+            data = read_config(candidate)     # None for a file that is too large, not JSON, or not an object
+            if data is None:
                 continue
             name, version = data.get("name"), data.get("version")
-            if isinstance(name, str) and isinstance(version, str) and (not want or name == want):
+            if not (isinstance(name, str) and isinstance(version, str)):
+                continue
+            if want:
+                owns = name == want
+            else:
+                bins = data.get("bin")
+                owns = _plain(name) in names or (isinstance(bins, dict) and bool(command) and command in bins)
+            if owns:
                 return name, version
     return None
+
+
+def _plain(name: str) -> str:
+    """A package or program name without its scope, case and punctuation: `@Scope/My-App` is `myapp`."""
+    return re.sub(r"[^a-z0-9]", "", name.rsplit("/", 1)[-1].lower())
+
+
+# The path an npm shim starts, as npm and pnpm write it: "%dp0%\node_modules\@openai\codex\bin\codex.js" in
+# a .cmd file, "$basedir/node_modules/@openai/codex/bin/codex.js" in a shell script.
+_SHIM = re.compile(r"""(?:%~?dp0%?|\$\{?basedir\}?)[\\/]+([^"'\s%$]*node_modules[\\/][^"'\s%$]+)""")
+_SHIM_BYTES = 16_000
+
+
+def _shim_target(script: Path) -> Path | None:
+    """The file a small launcher script starts.
+
+    On Windows npm cannot rely on symlinks, so `codex` on PATH is `codex.cmd`, a few lines that start a file
+    under the `node_modules` folder beside it. pnpm writes the same kind of launcher on every system.
+    """
+    try:
+        if script.stat().st_size > _SHIM_BYTES:
+            return None
+        text = script.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    m = _SHIM.search(text)
+    if not m:
+        return None
+    inside = m.group(1).replace("\\", "/")
+    if ".." in inside.split("/"):
+        return None         # a launcher starts what is beside it; `..` would lend it a package from anywhere
+    target = script.parent / inside
+    return target if target.is_file() else None
+
+
+def _versions_folder(folder: Path, program: Path) -> tuple[str, str]:
+    """(version, where it was read) from a folder whose entries are named by version.
+
+    Claude Code's own installer keeps each version as `versions/2.1.50`. On macOS and Linux the program on PATH
+    is a link to one of them, and the path says which. On Windows it is a copy. The entry of the same size as
+    the copy is the one in use; when no single entry matches, the newest is named, and the report says so.
+    """
+    try:
+        entries = [p for p in folder.iterdir() if _VERSION.match(p.name)]
+    except OSError:
+        return "", ""
+    if not entries:
+        return "", ""
+    try:
+        size = program.stat().st_size
+        same = [p for p in entries if p.is_file() and p.stat().st_size == size]
+    except OSError:
+        same = []
+    if len(same) == 1:
+        return _VERSION.match(same[0].name).group(1), "versions folder"
+    newest = max(entries, key=lambda p: _key(p.name))
+    return _VERSION.match(newest.name).group(1), "versions folder, newest entry"
 
 
 def _dist_info(real: Path, dist: str) -> str:
@@ -53,6 +124,19 @@ def _dist_info(real: Path, dist: str) -> str:
                     if name.lower().replace("-", "_").replace(".", "_") == stem and version:
                         return version
     return ""
+
+
+def _plist_version(plist: Path) -> str:
+    """The version an application bundle states, or nothing when its Info.plist is not what it should be."""
+    try:
+        if plist.stat().st_size > MAX_BYTES:
+            return ""
+        with plist.open("rb") as f:
+            data = plistlib.load(f)
+    except Exception:  # noqa: BLE001 - plistlib raises a dozen kinds of error on a malformed file
+        return ""
+    version = data.get("CFBundleShortVersionString") if isinstance(data, dict) else None
+    return version.strip()[:40] if isinstance(version, str) else ""
 
 
 def _path_version(real: Path) -> str:
@@ -83,6 +167,7 @@ def find_install(ctx: Context, h: Harness, run_version: bool = False) -> tuple[l
         if v and not version:
             version, basis = v, where
 
+    own_names = frozenset(_plain(x) for x in (h.id, h.name, *h.binaries))
     for name in h.binaries:
         found = ctx.which(name, ctx.environ)
         if not found:
@@ -91,15 +176,22 @@ def find_install(ctx: Context, h: Harness, run_version: bool = False) -> tuple[l
             real = Path(found).resolve()
         except OSError:
             real = Path(found)
-        pkg = _package_json(real, package if registry == "npm" else "")
+        want = package if registry == "npm" else ""
+        pkg = _package_json(real, want, own_names, name)
+        if pkg is None and (started := _shim_target(real)) is not None:
+            pkg = _package_json(started, want, own_names, name)
         if h.strict_binary and not (pkg and pkg[0] == package):
             continue  # some other program with the same name
         evidence.append(Evidence(f"`{name}` on PATH", ctx.show(found)))
-        if pkg and (registry != "npm" or pkg[0] == package):
+        if pkg:
             take(pkg[1], "package.json")
         if registry == "pypi":
             take(_dist_info(real, package), "package metadata")
         take(_path_version(real), "install path")
+        for spec in h.versions:
+            for folder in ctx.expand(h, spec):
+                if not version and folder.is_dir():
+                    take(*_versions_folder(folder, real))
         if run_version and not version:
             take(_run_version(found), f"`{name} --version`")
 
@@ -113,11 +205,7 @@ def find_install(ctx: Context, h: Harness, run_version: bool = False) -> tuple[l
             bundle = base / app
             if bundle.is_dir():
                 evidence.append(Evidence("application", ctx.show(bundle)))
-                try:
-                    with (bundle / "Contents" / "Info.plist").open("rb") as f:
-                        take(str(plistlib.load(f).get("CFBundleShortVersionString") or ""), "Info.plist")
-                except (OSError, ValueError, plistlib.InvalidFileException):
-                    pass
+                take(_plist_version(bundle / "Contents" / "Info.plist"), "Info.plist")
 
     for ext in h.extensions:
         best = ""
@@ -152,6 +240,38 @@ def _run_version(binary: str) -> str:
 
 
 # -- config: MCP servers, providers, keys in plain text ------------------------------------------------------------
+
+def _settled(path: Path) -> Path:
+    """The part of a registry path before the first glob character."""
+    for i, part in enumerate(path.parts):
+        if any(ch in part for ch in "*?["):
+            return Path(*path.parts[:i]) if i else path
+    return path
+
+
+def check_folders(ctx: Context, h: Harness) -> None:
+    """Raise PermissionError when a folder this agent keeps its files in is there and may not be listed.
+
+    Inside such a folder Python 3.11 to 3.13 raise from Path.exists(); 3.14 answers False instead, and the agent's
+    files would look absent, which is a clean row with nothing read. Listing the folder raises on every version.
+    """
+    specs = [*h.configs, *h.creds, *(folder for folder, _ in h.sessions)]
+    seen: set[Path] = set()
+    for spec in specs:
+        for path in ctx.expand(h, spec):
+            for folder in (_settled(path), _settled(path).parent):
+                if folder in seen or folder == ctx.home or ctx.home not in folder.parents:
+                    continue
+                seen.add(folder)
+                try:
+                    if not stat.S_ISDIR(os.stat(folder).st_mode):
+                        continue
+                    with os.scandir(folder):
+                        pass
+                except (FileNotFoundError, NotADirectoryError):
+                    continue
+                # PermissionError and any other OSError go up: the roll call names the agent as not read.
+
 
 def read_configs(ctx: Context, h: Harness) -> tuple[dict[Path, dict], list[str]]:
     """(parsed config by path, files that exist and could not be parsed)."""
@@ -234,7 +354,7 @@ def find_mcp(ctx: Context, parsed: dict[Path, dict]) -> list[McpServer]:
                 if not url and not command:
                     continue
                 # Where in this entry a credential sits, as a key path inside the entry. Never the value.
-                secrets = {dotted(p) for p, v in walk(spec) if p and looks_like_inline_secret(_last_key(p), v)}
+                secrets = {dotted(p) for p, v in walk(spec) if p and is_plain_credential(_last_key(p), v)}
                 if url and not command:
                     target, in_url = scrub_endpoint(url, budget)
                     transport = "http"
@@ -264,7 +384,7 @@ def find_plain_keys(ctx: Context, parsed: dict[Path, dict], skip_mcp: bool) -> l
         for keys, value in walk(data):
             if skip_mcp and _in_mcp(keys):
                 continue
-            if looks_like_inline_secret(_last_key(keys), value) or (
+            if is_plain_credential(_last_key(keys), value) or (
                     len(keys) == 1 and keys[0] in _PROVIDER_FIELDS and isinstance(value, str) and _key_shape_in(value)):
                 found.append((ctx.show(path), _key_path(keys)))
     return found
@@ -417,7 +537,8 @@ def _file_credential(ctx: Context, path: Path, now: datetime) -> tuple[Credentia
         st = path.stat()
     except OSError:
         return cred, []
-    if not ctx.platform.startswith("win"):
+    # A mode is only worth reporting where the file system keeps one. Windows makes one up for every file.
+    if ctx.file_modes:
         cred.mode = f"{st.st_mode & 0o777:04o}"
         cred.open_to_others = bool(st.st_mode & 0o077)
     keys: list[str] = []

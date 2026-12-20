@@ -11,6 +11,7 @@ import os
 import re
 from pathlib import Path
 
+from conftest import WINDOWS
 from muster.context import Context
 from muster.model import CRED_NONE, CRED_PRESENT, CRED_UNKNOWN
 from muster.scan import Options, run
@@ -75,9 +76,12 @@ def test_long_bare_arguments_and_path_segments_are_redacted(ctx, home):
 
 
 def test_a_bare_binary_has_no_version(ctx, home):
-    binary = home / "npm" / "bin" / "goose"
-    binary.write_text("#!/bin/sh\necho 1.2.3\n")
-    os.chmod(binary, 0o755)
+    if WINDOWS:
+        (home / "npm" / "bin" / "goose.cmd").write_text("@echo 1.2.3\r\n")
+    else:
+        binary = home / "npm" / "bin" / "goose"
+        binary.write_text("#!/bin/sh\necho 1.2.3\n")
+        os.chmod(binary, 0o755)
     goose = agent(run(ctx, OFF), "Goose")
     assert goose.version == ""
     assert agent(run(ctx, Options(use_tools=False, run_version=True)), "Goose").version == "1.2.3"

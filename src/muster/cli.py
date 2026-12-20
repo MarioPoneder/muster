@@ -52,6 +52,15 @@ class _Ticker:
             self._last = ""
 
 
+class _Parser(argparse.ArgumentParser):
+    """Says "usage error" where argparse says "error". Both a usage error and a reading with something left
+    unread exit with status 2, as in shrapnel, blackbox and subtext, and the message is what tells them apart."""
+
+    def error(self, message: str):
+        self.print_usage(sys.stderr)
+        self.exit(2, f"{self.prog}: usage error: {message}\n")
+
+
 def _common(p: argparse.ArgumentParser) -> None:
     p.add_argument("--home", type=Path, help="home folder to read (default: yours). With this set, muster leaves "
                                              "your shell's variables, PATH and keychain out of it")
@@ -81,7 +90,7 @@ def _context(args) -> Context:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
+    parser = _Parser(
         prog="muster",
         description="A roll call of the AI coding agents on this machine: which are installed, which hold a "
                     "credential, which version, how they are configured.",
@@ -93,7 +102,8 @@ def main(argv: list[str] | None = None) -> int:
     _common(roll)
     roll.add_argument("-v", "--verbose", action="store_true", help="show the evidence behind each row and every finding")
     roll.add_argument("--fail-on", choices=[s.value for s in Severity],
-                      help="exit with status 1 if a muster finding is at or above this severity")
+                      help="exit with status 1 if a muster finding is at or above this severity, and with "
+                           "status 2 if something could not be read, whatever was found")
 
     rep = sub.add_parser("report", help="write the report as HTML or JSON")
     _common(rep)
@@ -166,6 +176,13 @@ def main(argv: list[str] | None = None) -> int:
     sys.stdout.write(render_text(report, verbose=args.verbose))
     if args.fail_on:
         threshold = Severity(args.fail_on).rank
+        if report.incomplete:
+            # Not everything was read. 0 and 1 are verdicts on a whole reading, and this is not one. A usage
+            # error exits 2 as well, so standard error says which of the two this is.
+            n = len(report.incomplete)
+            print(f"muster: exit status 2: {n} thing{'s' if n != 1 else ''} could not be read, so --fail-on has "
+                  "no verdict to give. They are listed under \"Not read\".", file=sys.stderr)
+            return 2
         if any(f.severity.rank >= threshold for f in report.findings):
             return 1
     return 0

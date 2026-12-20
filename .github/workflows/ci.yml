@@ -13,9 +13,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest]
         python: ["3.11", "3.14"]
         tools: ["", ",tools"]
-    runs-on: ubuntu-latest
+        # Windows and macOS minutes cost more, so each runs once: the newest Python, with the optional tools.
+        include:
+          - os: windows-latest
+            python: "3.14"
+            tools: ",tools"
+          - os: macos-latest
+            python: "3.14"
+            tools: ",tools"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -23,9 +33,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m pip install -e '.[dev${{ matrix.tools }}]'
+      - run: python -m pip install -e ".[dev${{ matrix.tools }}]"
       - run: python -m pytest -q
       - name: Call the roll on the runner
         run: muster --verbose
+      - name: Call the roll into a file, as a pipe gets it
+        run: muster --verbose > roll.txt
       - name: Write the page
         run: muster report -o roll.html
