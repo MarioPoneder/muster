@@ -16,8 +16,8 @@ from pathlib import Path
 from .context import Context
 from .model import (CRED_EXPIRED, CRED_NONE, CRED_PRESENT, CRED_UNKNOWN, Credential, Evidence, McpServer, Provider,
                     Sessions)
-from .parse import (BASE_URL_KEY, EXPIRY_KEY, INDIRECT, MCP_KEYS, REFRESH_KEY, SECRET_NAME, SECRET_VALUE, dotted,
-                    host_of, is_local_host, looks_like_inline_secret, read_config, walk)
+from .parse import (BASE_URL_KEY, EXPIRY_KEY, MCP_KEYS, REFRESH_KEY, dotted, host_of, is_local_host,
+                    looks_like_inline_secret, read_config, scrub_argv, scrub_endpoint, walk, SHOWN_PARTS)
 from .registry import EXTENSION_DIRS, PROVIDER_ENV, PROVIDER_HOSTS, PROVIDER_IDS, Harness
 
 _VERSION = re.compile(r"^v?(\d+\.\d+(?:\.\d+)?(?:[-+.][0-9A-Za-z.]+)?)$")
@@ -169,7 +169,8 @@ def read_configs(ctx: Context, h: Harness) -> tuple[dict[Path, dict], list[str]]
     return parsed, unread
 
 
-_TOKEN_LIKE = re.compile(r"^(?=[A-Za-z0-9_\-]*\d)(?=[A-Za-z0-9_\-]*[A-Za-z])[A-Za-z0-9_\-]{32,}$")
+_READ_PARTS = 2000      # of a command line, when looking for credentials in it
+_FULL_READ = 500_000    # characters of command lines read in full for one agent; past it, known token shapes only
 
 
 def _glob(paths: list[Path]) -> list[Path]:
@@ -186,41 +187,19 @@ def _glob(paths: list[Path]) -> list[Path]:
     return out
 
 
-def _scrub_url(url: str) -> str:
-    """Drop userinfo, query and fragment, and any path segment that looks like a token."""
-    url = re.sub(r"//[^/@\s]+@", "//", url.strip())
-    url = url.split("?", 1)[0].split("#", 1)[0]
-    head, sep, path = url.partition("://")
-    if not sep:
-        return url
-    parts = path.split("/")
-    return head + sep + "/".join([parts[0]] + ["<redacted>" if _TOKEN_LIKE.match(x) else x for x in parts[1:]])
-
-
-def _scrub_command(command: object, args: object) -> str:
-    parts: list[str] = []
+def _scrub_command(command: object, args: object, budget: list[int] | None = None) -> tuple[str, list[str]]:
+    """(the command line with credentials taken out, the config keys they were taken from). `budget` is shared by
+    the entries of one agent; see scrub_argv."""
+    parts: list[tuple[str, str]] = []
     if isinstance(command, str):
-        parts.append(command)
+        parts.append(("command", command))
     elif isinstance(command, list):
-        parts += [str(x) for x in command]
+        parts += [(f"command[{i}]", str(x)) for i, x in enumerate(command)]
     if isinstance(args, list):
-        parts += [str(x) for x in args]
-    out: list[str] = []
-    hide = False
-    for p in parts[:12]:
-        if hide:
-            out.append("<redacted>")
-            hide = False
-        elif SECRET_VALUE.match(p) or _TOKEN_LIKE.match(p):
-            out.append("<redacted>")
-        elif "=" in p and looks_like_inline_secret(*p.split("=", 1)):
-            out.append(p.split("=", 1)[0] + "=<redacted>")
-        elif "://" in p:
-            out.append(_scrub_url(p))
-        else:
-            out.append(p)
-            hide = p.startswith("-") and bool(SECRET_NAME.search(p))
-    return " ".join(out) + (" ..." if len(parts) > 12 else "")
+        parts += [(f"args[{i}]", str(x)) for i, x in enumerate(args)]
+    shown, hits = scrub_argv([text for _, text in parts[:_READ_PARTS]], budget=budget)
+    target = " ".join(shown[:SHOWN_PARTS]) + (" ..." if len(parts) > SHOWN_PARTS else "")
+    return target, [parts[i][0] for i in hits]
 
 
 def _server_maps(data: dict, file_name: str) -> list[dict]:
@@ -241,6 +220,7 @@ def _server_maps(data: dict, file_name: str) -> list[dict]:
 
 def find_mcp(ctx: Context, parsed: dict[Path, dict]) -> list[McpServer]:
     servers: list[McpServer] = []
+    budget = [_FULL_READ]
     for path, data in parsed.items():
         for servers_map in _server_maps(data, path.name):
             for name, spec in servers_map.items():
@@ -248,17 +228,24 @@ def find_mcp(ctx: Context, parsed: dict[Path, dict]) -> list[McpServer]:
                     continue
                 if spec.get("enabled") is False or spec.get("disabled") is True:
                     continue
-                url = next((spec[k] for k in ("url", "serverUrl", "httpUrl", "uri") if isinstance(spec.get(k), str)), "")
+                url_key = next((k for k in ("url", "serverUrl", "httpUrl", "uri") if isinstance(spec.get(k), str)), "")
+                url = spec[url_key] if url_key else ""
                 command = spec.get("command", spec.get("cmd"))
                 if not url and not command:
                     continue
-                secrets = sorted({dotted(p[-2:]) for p, v in walk(spec)
-                                  if p and looks_like_inline_secret(_last_key(p), v)})
-                servers.append(McpServer(
-                    name=str(name), source=ctx.show(path), transport="http" if url and not command else "stdio",
-                    target=_scrub_url(url) if url and not command else _scrub_command(command, spec.get("args")),
-                    inline_secret_keys=secrets,
-                ))
+                # Where in this entry a credential sits, as a key path inside the entry. Never the value.
+                secrets = {dotted(p) for p, v in walk(spec) if p and looks_like_inline_secret(_last_key(p), v)}
+                if url and not command:
+                    target, in_url = scrub_endpoint(url, budget)
+                    transport = "http"
+                    if in_url:
+                        secrets.add(url_key)
+                else:
+                    transport = "stdio"
+                    target, in_command = _scrub_command(command, spec.get("args"), budget)
+                    secrets.update(in_command)
+                servers.append(McpServer(name=str(name), source=ctx.show(path), transport=transport, target=target,
+                                         inline_secret_keys=sorted(secrets)))
     return servers
 
 

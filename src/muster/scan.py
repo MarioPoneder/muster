@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from . import __version__, detect, tools, updates
 from .context import Context
 from .model import CRED_EXPIRED, CRED_PRESENT, Agent, Finding, McpServer, Report, Severity
-from .parse import host_of, is_local_host
+from .parse import host_of, is_local_host, scrub_text
 from .registry import HARNESSES, Harness
 
 RULES = {
@@ -35,13 +35,35 @@ class Options:
     now: datetime | None = None
 
 
-def _mcp_from_shrapnel(profile) -> list[McpServer]:
-    return [McpServer(name=s.name, source=s.source, transport=s.transport, target=s.target,
-                      inline_secret_keys=list(s.inline_secret_keys))
-            for s in profile.mcp_servers if s.enabled]
+def _same_file(ctx: Context, theirs: str, mine: str) -> bool:
+    """Whether shrapnel's name for a config file and muster's are the same file. muster shows a file by where a link
+    points (`~/dotfiles/claude.json`), shrapnel by the link (`~/.claude.json`)."""
+    theirs, mine = str(theirs).replace("\\", "/"), mine.replace("\\", "/")
+    if theirs == mine:
+        return True
+    if theirs.startswith("~/"):
+        return ctx.show(ctx.home / theirs[2:]) == mine
+    return False
 
 
-def _agent(ctx: Context, h: Harness, opts: Options, findings: list[Finding], shrapnel_profile) -> Agent | None:
+def _mcp_from_shrapnel(ctx: Context, profile, own: list[McpServer]) -> list[McpServer]:
+    # shrapnel reads more places than muster (a project's settings, managed policy, plugins) and knows which servers
+    # are switched off. For a server muster read itself, muster's own target is shown: it was taken from the entry,
+    # where shrapnel 0.3.0 hands over a line it quoted for a shell, which no scrubber reads as well. For any other,
+    # shrapnel's target goes through muster's scrubber too, so a shape one of the two misses is caught by the other.
+    out = []
+    for s in profile.mcp_servers:
+        if not s.enabled:
+            continue
+        found = next((m for m in own if m.name == s.name and _same_file(ctx, s.source, m.source)), None)
+        target = found.target if found is not None else scrub_text(s.target)[0]
+        out.append(McpServer(name=s.name, source=s.source, transport=s.transport, target=target,
+                             inline_secret_keys=list(s.inline_secret_keys)))
+    return out
+
+
+def _agent(ctx: Context, h: Harness, opts: Options, findings: list[Finding], shrapnel_profile,
+           shrapnel_result=None) -> Agent | None:
     evidence, version, basis = detect.find_install(ctx, h, opts.run_version)
     if not evidence:
         return None
@@ -54,10 +76,10 @@ def _agent(ctx: Context, h: Harness, opts: Options, findings: list[Finding], shr
     own = [(shown, key) for shown, key in plain if not detect._in_mcp(tuple(key.split(".")))]  # MCP keys are not the login
     agent.credential, agent.credentials, cred_keys = detect.find_credentials(ctx, h, parsed, own, opts.now)
     agent.providers = detect.find_providers(ctx, h, parsed, cred_keys)
-    agent.mcp_servers = detect.find_mcp(ctx, parsed)
+    own_servers = agent.mcp_servers = detect.find_mcp(ctx, parsed)
     agent.sessions = detect.find_sessions(ctx, h)
     if shrapnel_profile is not None:
-        agent.mcp_servers = _mcp_from_shrapnel(shrapnel_profile) or agent.mcp_servers
+        agent.mcp_servers = _mcp_from_shrapnel(ctx, shrapnel_profile, own_servers) or agent.mcp_servers
         agent.approval = shrapnel_profile.approval
         agent.sandbox = shrapnel_profile.shell_sandbox
         agent.config_files = sorted(set(agent.config_files) | set(shrapnel_profile.config_files))
@@ -70,13 +92,26 @@ def _agent(ctx: Context, h: Harness, opts: Options, findings: list[Finding], shr
         add("MU001", Severity.MEDIUM, f"Credential in plain text under `{key}`",
             "Anything that can read this file can use the credential, including every agent on this machine. "
             "Move it to an environment variable or the agent's own login.", shown)
-    if shrapnel_profile is None:
-        for server in agent.mcp_servers:
-            for key in server.inline_secret_keys:
-                if not any(f.rule == "MU001" and f.agent == h.name and f.source == server.source
-                           and key in f.title for f in findings):
-                    add("MU001", Severity.MEDIUM, f"Credential in plain text for MCP server '{server.name}' under `{key}`",
-                        "Anything that can read this file can use the credential.", server.source)
+    # shrapnel reports a credential in an MCP entry itself (SH002), for the agents it reads. Where it does, muster
+    # says nothing more. Where it does not, because it is not installed, does not read this agent, or is a version
+    # that does not look at command lines, muster reports what its own reading of the entry found.
+    told = [(f["title"], str(f.get("source") or "")) for f in (shrapnel_result.findings if shrapnel_result else [])
+            if f.get("rule") == "SH002"]
+    for server in own_servers:
+        # Matched by the server's name and, when shrapnel names one, its file: a server of the same name in another
+        # file is not the same entry.
+        if any(f"'{server.name}'" in title and (not source or _same_file(ctx, source, server.source))
+               for title, source in told):
+            continue
+        for key in server.inline_secret_keys:
+            # The walk above has already reported keys with a secret-sounding name, by their full path, which
+            # ends in this server's name and this key.
+            reported = f".{server.name}.{key}`"
+            if not any(f.rule == "MU001" and f.agent == h.name and f.source == server.source
+                       and f.title.endswith(reported) for f in findings):
+                add("MU001", Severity.MEDIUM, f"Credential in plain text for MCP server '{server.name}' under `{key}`",
+                    "Anything that can read this file can use the credential. It is not shown in this "
+                    "report. Move it to an environment variable the config refers to.", server.source)
     for c in agent.credentials:
         if c.kind == "file" and c.where in open_files:
             add("MU002", Severity.MEDIUM, f"Credential file has mode {c.mode}",
@@ -149,7 +184,8 @@ def run(ctx: Context, opts: Options | None = None, progress: Progress | None = N
     not_found: list[str] = []
     for h in HARNESSES:
         say(f"looking for {h.name}")
-        agent = _agent(ctx, h, opts, findings, shrapnel_profiles.get(h.shrapnel) if h.shrapnel else None)
+        agent = _agent(ctx, h, opts, findings, shrapnel_profiles.get(h.shrapnel) if h.shrapnel else None,
+                       shrapnel_results.get(h.shrapnel) if h.shrapnel else None)
         if agent is None:
             not_found.append(h.name)
         else:
