@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-muster"
-version = "0.1.0"
+dynamic = ["version"]
 description = "A roll call of the AI coding agents on your machine: installed, credentialed, current, configured"
 readme = "README.md"
 license = "MIT"
@@ -28,6 +28,9 @@ tools = [
   "agent-subtext @ git+https://github.com/mhl42/subtext",
 ]
 dev = ["pytest>=8"]
+
+[tool.setuptools.dynamic]
+version = { attr = "muster.__version__" }
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -2,7 +2,7 @@
 
 muster reads files and file names. It does not talk to a provider, start an agent, or watch one run. This page lists what that leaves out. Each numbered limit below is pinned by a test in `tests/test_limits.py`, which asserts the miss, so this page cannot drift from the code without a test failing.
 
-Version 0.1.0.
+Version 0.2.0.
 
 ## What each column means, and does not
 
