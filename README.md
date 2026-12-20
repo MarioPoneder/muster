@@ -110,7 +110,7 @@ still works.
 
 Names and values come from files other programs wrote. Control characters (escape sequences, a line break inside a name), format characters (bidirectional overrides, zero-width characters, tag characters) and lone surrogates are spelled out, as `<U+001B>`, in the terminal, the page and the JSON. Letters are kept, look-alikes included. Output sent to a pipe or a file is UTF-8, on Windows too, unless `PYTHONIOENCODING` says otherwise.
 
-When something could not be read, the report says so under the table: a config file that does not parse, an agent whose folder may not be entered, one of the three tools raising, a session log blackbox could not read. The row of an agent with an unparsed file says `1 file not read` where it would have said `no findings`. With `--fail-on`, such a report exits 2.
+When something could not be read, the report says so under the table: a config file that does not parse, an agent whose folder may not be entered, one of the three tools raising, a session log blackbox could not read. The row of an agent with an unparsed file says `1 file not read` where it would have said `no findings`. With `--fail-on`, such a report exits 2, and standard error says `exit status 2: 1 thing could not be read`; a mistyped option also exits 2, and says `usage error`.
 
 ## The columns
 

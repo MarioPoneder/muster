@@ -5,6 +5,7 @@ Each tool is optional. When one is not installed, muster says so and carries on 
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Callable
 
@@ -100,8 +101,8 @@ def run_blackbox(ctx: Context, limit: int, say: Callable[[str], None] = lambda t
                 skipped += int(getattr(session, "skipped_lines", 0) or 0)
                 # Scripts that ran tools in a way blackbox could not follow: commands may be missing there.
                 unfollowed += int(getattr(session, "unread_scripts", 0) or 0)
-                if getattr(session, "problems", None) or (not session.events and _has_content(ref)):
-                    failed += 1         # blackbox says it could not read the log, or read nothing from one that is not empty
+                if getattr(session, "problems", None) or (not session.events and _unread(ref, session)):
+                    failed += 1         # blackbox says it could not read the log, or the log cannot be opened or parsed
                     continue
                 if not session.events:
                     continue
@@ -132,14 +133,54 @@ def run_blackbox(ctx: Context, limit: int, say: Callable[[str], None] = lambda t
     return out, notes
 
 
-def _has_content(ref) -> bool:
-    """True when a session's log files hold anything at all. An empty file is an empty session, not an unread one."""
-    for path in getattr(ref, "paths", None) or []:
+_LOG_BYTES = 4_000_000
+_SQLITE = b"SQLite format 3\x00"
+
+
+def _unread(ref, session) -> bool:
+    """True when a session that gave no events is one that could not be opened or parsed.
+
+    No events is not that by itself. Claude Code writes logs that hold a summary line or a file snapshot and
+    nothing else, and a log may be empty: such a log was read, and there was nothing in it to check.
+    """
+    paths = [Path(p) for p in getattr(ref, "paths", None) or []]
+    for path in paths:
         try:
-            if Path(path).stat().st_size > 0:
-                return True
+            if path.is_dir():
+                continue
+            with path.open("rb") as f:
+                head = f.read(_LOG_BYTES + 1)
         except OSError:
-            return True         # it is there and cannot even be looked at
+            return True                     # it is listed and cannot be opened
+        skipped = getattr(session, "skipped_lines", None)
+        if skipped is not None:
+            if skipped:
+                return True                 # blackbox counts the lines it could not parse, and it got nothing else
+            continue
+        if not _parses(head):               # a blackbox that does not say: look at the log itself
+            return True
+    return False
+
+
+def _parses(head: bytes) -> bool:
+    """True when the start of a log is nothing, JSON, or lines of which at least one is JSON."""
+    if head.startswith(_SQLITE):
+        return True
+    if len(head) > _LOG_BYTES:
+        head = head[:head.rfind(b"\n") + 1]             # the last line was cut short by the limit, not by the log
+    try:
+        text = head.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    if not text.strip():
+        return True
+    for piece in [text, *text.splitlines()]:
+        if piece.strip():
+            try:
+                json.loads(piece)
+                return True
+            except (ValueError, RecursionError):
+                continue
     return False
 
 

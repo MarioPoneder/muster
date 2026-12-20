@@ -240,7 +240,30 @@ def test_an_update_check_with_no_answer_says_so(tmp_path, monkeypatch):
                         ([detect.Evidence("folder", "~/.claude")], "2.3.12", "package.json") if h.id == "claude-code" else ([], "", ""))
     monkeypatch.setattr(updates, "latest", lambda registry, name: "")
     report = read(home, Options(use_tools=False, check_updates=True))
-    assert report.incomplete == ["the update check got no answer for 1 of 1 package name, so those versions are not compared"]
+    line = "the update check got no answer for 1 of 1 package name, so those versions are not compared"
+    # Said, and not as a hole in the reading: everything on this machine was read. Offline is a normal state.
+    assert line in report.notes and report.incomplete == []
+    assert line in render_text(report, verbose=True) and line in render_html(report)
+    assert INCOMPLETE not in render_text(report)
+
+
+def test_an_update_check_with_no_answer_does_not_fail_a_check(tmp_path, monkeypatch, capsys):
+    """Found in review: offline, `muster --check-updates --fail-on high` exited 2 on a machine read in full."""
+    from muster import updates
+
+    home = make_home(tmp_path, "{}")
+    pkg = home / "npm" / "node_modules" / "@anthropic-ai" / "claude-code"
+    pkg.mkdir(parents=True)
+    (pkg / "package.json").write_text(json.dumps({"name": "@anthropic-ai/claude-code", "version": "2.3.12"}))
+    (pkg / "cli.js").write_text("")
+    asked = []
+    monkeypatch.setattr(updates, "latest", lambda registry, name: asked.append(name) or "")
+    monkeypatch.setattr(Context, "from_env", classmethod(lambda cls, home=None, project=None: Context(
+        home=home, environ={}, platform="linux", use_keychain=False,
+        which=lambda name, environ: str(pkg / "cli.js") if name == "claude" else None)))
+    assert main(["--home", str(home), "--no-tools", "--check-updates", "--fail-on", "high"]) == 0
+    assert asked == ["@anthropic-ai/claude-code"]
+    capsys.readouterr()
 
 
 def test_what_newer_versions_of_blackbox_say_they_missed_is_named(tmp_path, monkeypatch):
@@ -281,3 +304,77 @@ def test_an_older_blackbox_without_discover_all_still_works(tmp_path, monkeypatc
     assert report.incomplete == []
     assert [t.note for a in report.agents for t in a.tools if t.tool == "blackbox"] == ["newest 1 of 1 sessions read"]
 
+
+
+# -- what a review of this found --------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("content", [
+    '{"type":"summary","summary":"Fix the build","leafUuid":"0f0f"}\n',
+    '{"type":"file-history-snapshot","messageId":"0f0f","snapshot":{"trackedFileBackups":{}}}\n',
+    "\n",
+    "\n\n  \n",
+    '{"type":"summary","summary":"one"}\n{"type":"summary","summary":"two"}\n',
+])
+@pytest.mark.parametrize("says_skipped", [True, False])
+def test_a_session_log_with_no_events_in_it_is_read(tmp_path, monkeypatch, capsys, content, says_skipped):
+    """Claude Code writes logs that hold a summary line or a file snapshot and nothing else. blackbox reads such a
+    log and finds no events in it. That is a whole reading: `--fail-on high` exited 2 on a healthy machine."""
+    home = make_home(tmp_path, "{}")
+    log = home / ".claude" / "projects" / "-p" / "s1.jsonl"
+    log.parent.mkdir(parents=True)
+    log.write_text(content)
+    ref = types.SimpleNamespace(agent="Claude Code", id="aaaa1111", paths=[log])
+    # blackbox 0.2 counts the lines it could not read; a version before that does not say.
+    session = types.SimpleNamespace(events=[], skipped_lines=0) if says_skipped else types.SimpleNamespace(events=[])
+    fake_tool(monkeypatch, "blackbox", sources={"discover": lambda home, environ: [ref], "parse": lambda ref: session},
+              analyse={"analyse": lambda session: []})
+    report = read(home, Options(sessions=5))
+    assert report.incomplete == []
+    assert [t.note for a in report.agents for t in a.tools if t.tool == "blackbox"] == ["newest 0 of 1 sessions read"]
+
+    monkeypatch.setattr(Context, "from_env", classmethod(lambda cls, home=None, project=None: Context(
+        home=home, environ={}, platform="linux", use_keychain=False)))
+    assert main(["--home", str(home), "--fail-on", "high"]) == 0
+    capsys.readouterr()
+
+
+@pytest.mark.parametrize("content", ["not a session at all\n", '{"type": "user", "message": \n', b"\xff\xfe\x00garbage"])
+def test_a_session_log_that_does_not_parse_is_still_unread(tmp_path, monkeypatch, content):
+    home = make_home(tmp_path, "{}")
+    log = home / "s1.jsonl"
+    log.write_bytes(content) if isinstance(content, bytes) else log.write_text(content)
+    gone = home / "gone.jsonl"                                       # listed, and not there to be opened
+    refs = [types.SimpleNamespace(agent="Claude Code", id="aaaa1111", paths=[log]),
+            types.SimpleNamespace(agent="Claude Code", id="bbbb2222", paths=[gone])]
+    fake_tool(monkeypatch, "blackbox", analyse={"analyse": lambda session: []},
+              sources={"discover": lambda home, environ: refs, "parse": lambda ref: types.SimpleNamespace(events=[])})
+    assert read(home, Options(sessions=5)).incomplete == ["blackbox could not read 2 of the newest 2 Claude Code sessions"]
+
+
+def test_a_usage_error_and_an_unread_file_do_not_look_alike(broken, capsys):
+    """Both exit 2, as shrapnel, blackbox and subtext do. What is written to standard error tells them apart."""
+    assert main(["--home", str(broken), "--no-tools", "--fail-on", "low"]) == 2
+    unread = capsys.readouterr().err
+    assert "muster: exit status 2: 1 thing could not be read" in unread and "usage" not in unread
+    with pytest.raises(SystemExit) as stopped:
+        main(["--home", str(broken), "--no-tools", "--fail-on", "sometimes"])
+    assert stopped.value.code == 2
+    usage = capsys.readouterr().err
+    assert "muster roll: usage error: " in usage and "could not be read" not in usage
+    with pytest.raises(SystemExit) as stopped:
+        main(["muster-roll"])                                        # no such command
+    assert stopped.value.code == 2 and "muster: usage error: " in capsys.readouterr().err
+    with pytest.raises(SystemExit) as stopped:
+        main(["report", "--format", "pdf"])                          # a subcommand says it the same way
+    assert stopped.value.code == 2 and "muster report: usage error: " in capsys.readouterr().err
+    assert main(["--home", str(broken), "--no-tools"]) == 0          # no --fail-on, no verdict, nothing to explain
+    assert "exit status" not in capsys.readouterr().err
+
+
+def test_a_path_a_tool_names_in_full_is_shown_from_the_home_folder(tmp_path, monkeypatch):
+    home = make_home(tmp_path, "{}")
+    unreadable = [types.SimpleNamespace(path=str(home.resolve() / "code" / "shop" / ".mcp.json"), agent="all agents", reason="")]
+    report = types.SimpleNamespace(agents=[], findings=[], unreadable=unreadable)
+    fake_tool(monkeypatch, "shrapnel", context={"ScanContext": lambda **kw: object()}, scan={"run": lambda ctx: report})
+    assert read(home, Options(sessions=0)).incomplete == [
+        "shrapnel: ~/code/shop/.mcp.json could not be parsed, so what it sets is not in this report"]

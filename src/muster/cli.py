@@ -52,6 +52,15 @@ class _Ticker:
             self._last = ""
 
 
+class _Parser(argparse.ArgumentParser):
+    """Says "usage error" where argparse says "error". Both a usage error and a reading with something left
+    unread exit with status 2, as in shrapnel, blackbox and subtext, and the message is what tells them apart."""
+
+    def error(self, message: str):
+        self.print_usage(sys.stderr)
+        self.exit(2, f"{self.prog}: usage error: {message}\n")
+
+
 def _common(p: argparse.ArgumentParser) -> None:
     p.add_argument("--home", type=Path, help="home folder to read (default: yours). With this set, muster leaves "
                                              "your shell's variables, PATH and keychain out of it")
@@ -81,7 +90,7 @@ def _context(args) -> Context:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
+    parser = _Parser(
         prog="muster",
         description="A roll call of the AI coding agents on this machine: which are installed, which hold a "
                     "credential, which version, how they are configured.",
@@ -168,7 +177,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.fail_on:
         threshold = Severity(args.fail_on).rank
         if report.incomplete:
-            return 2    # not everything was read. 0 and 1 are verdicts on a whole reading, and this is not one
+            # Not everything was read. 0 and 1 are verdicts on a whole reading, and this is not one. A usage
+            # error exits 2 as well, so standard error says which of the two this is.
+            n = len(report.incomplete)
+            print(f"muster: exit status 2: {n} thing{'s' if n != 1 else ''} could not be read, so --fail-on has "
+                  "no verdict to give. They are listed under \"Not read\".", file=sys.stderr)
+            return 2
         if any(f.severity.rank >= threshold for f in report.findings):
             return 1
     return 0

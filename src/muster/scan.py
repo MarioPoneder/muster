@@ -268,8 +268,10 @@ def run(ctx: Context, opts: Options | None = None, progress: Progress | None = N
                         f"Read from the {registry} registry entry for {name}. Agent releases often carry security fixes."))
         notes.append(f"update check asked the public registries about {checked} package name{'s' if checked != 1 else ''}")
         if unanswered:
-            incomplete.append(f"the update check got no answer for {unanswered} of {checked} package "
-                              f"name{'s' if checked != 1 else ''}, so those versions are not compared")
+            # A note, and not something that could not be read: the machine was read in full, and being offline
+            # is a normal state. It must not turn a `--fail-on` verdict into "not everything was read".
+            notes.append(f"the update check got no answer for {unanswered} of {checked} package "
+                         f"name{'s' if checked != 1 else ''}, so those versions are not compared")
         done += 1
         phase_end("update check")
 
@@ -286,7 +288,9 @@ def run(ctx: Context, opts: Options | None = None, progress: Progress | None = N
         generated_at=(opts.now or datetime.now(timezone.utc)).replace(microsecond=0).isoformat(),
         host=platform.system(),
         project=ctx.project.name if ctx.project else None,
-        agents=agents, not_found=not_found, findings=findings, tools=versions, notes=notes, incomplete=incomplete,
+        agents=agents, not_found=not_found, findings=findings, tools=versions, notes=notes,
+        # The tools may name a path in full. The home folder is shown as ~ here as everywhere else.
+        incomplete=[ctx.show_text(line) for line in incomplete],
     ))
 
 
