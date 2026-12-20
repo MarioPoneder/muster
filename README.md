@@ -131,6 +131,7 @@ A security tool that opens a web server owes you an account of it:
 - Nothing is shown without a random token, made new at every start. The token moves from the address into an `HttpOnly`, `SameSite=Strict` cookie on first load.
 - It answers only when the `Host` header is this machine and this port, which stops DNS rebinding.
 - It answers `GET` and `HEAD`. There is no action that changes anything.
+- What another page loads from it in the background (an image, a script, a frame, a fetch) is refused, even with the cookie, in browsers that say who asked, as current ones do. A cookie belongs to a host and not to a port, so a page served from another port of this machine carries it. Following a link to the page is answered as before.
 - The page has no script at all. Its content security policy is `default-src 'none'` plus its own stylesheet, named by hash.
 - Everything shown is escaped. Session logs, MCP server names and config values are text other programs wrote, and the page treats them that way.
 

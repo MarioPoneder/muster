@@ -6,6 +6,7 @@ A security tool that opens a web server has to be careful about it. This one:
 - needs a random token, made new at every start, before it shows anything;
 - answers only when the Host header names this machine and this port, which stops DNS rebinding;
 - answers GET and HEAD only, and has no action that changes anything;
+- refuses what another page loads from it in the background, even when the cookie comes along;
 - sends a content security policy that allows no script and no outside load.
 
 Reading a machine can take a while, so the reading runs on its own thread. Until it is done the page
@@ -29,6 +30,7 @@ from .model import Report
 from .page import CSP, render_html, render_wait
 
 COOKIE = "muster"
+PAGES = ("/", "/report.json")
 _CACHE_SECONDS = 3.0
 _GRACE_SECONDS = 0.3   # a reading this quick is shown at once, with no waiting page in between
 
@@ -79,6 +81,23 @@ class _Handler(BaseHTTPRequestHandler):
         morsel = cookie.get(COOKIE)
         return bool(morsel and hmac.compare_digest(morsel.value.encode(), token.encode())), False
 
+    def _own_request(self) -> bool:
+        """False for what another page loads in the background: an image, a script, a frame, a fetch.
+
+        A cookie belongs to a host and not to a port, so a page served from any other port of this machine is the
+        same site and its requests carry muster's cookie. Such a page could not read the answer. It could start
+        a reading each time, and there is no reason to answer it at all. Browsers say who asked in the
+        Sec-Fetch headers, which a page cannot set. A link the user followed from another page is a navigation
+        to a document and is answered. So is a client that sends no such header: a script, curl, or a browser too
+        old to send them (Safari before 16.4). Against such a browser this rule does nothing, and the token and
+        the cookie remain the defence, as before.
+        """
+        site = self.headers.get("Sec-Fetch-Site", "").strip().lower()
+        if site in ("", "same-origin", "none"):
+            return True
+        return (self.headers.get("Sec-Fetch-Mode", "").strip().lower() == "navigate"
+                and self.headers.get("Sec-Fetch-Dest", "").strip().lower() == "document")
+
     def do_GET(self) -> None:  # noqa: N802
         if not self._host_ok():
             return self._send(HTTPStatus.MISDIRECTED_REQUEST, b"muster answers only as 127.0.0.1 or localhost.\n")
@@ -87,11 +106,15 @@ class _Handler(BaseHTTPRequestHandler):
         if not allowed:
             return self._send(HTTPStatus.FORBIDDEN, b"Open the address muster printed in your terminal.\n")
         if by_token:
-            # Move the token out of the address bar and into a cookie this page alone can use.
+            # Move the token out of the address bar and into a cookie this page alone can use. The way back is
+            # one of the two pages there are, never the path that was asked for: a browser reads `/\host` as
+            # `//host`, another site.
             token: str = self.server.token  # type: ignore[attr-defined]
             return self._send(HTTPStatus.SEE_OTHER, extra={
-                "Location": url.path or "/",
+                "Location": url.path if url.path in PAGES else "/",
                 "Set-Cookie": f"{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/"})
+        if not self._own_request():
+            return self._send(HTTPStatus.FORBIDDEN, b"muster answers its own page only.\n")
         if url.path == "/":
             try:
                 report = self.server.report(wait=_GRACE_SECONDS)  # type: ignore[attr-defined]
