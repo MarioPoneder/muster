@@ -13,7 +13,7 @@ from html import escape as e
 
 from .logo import LOGO_SVG
 from .model import Agent, Report
-from .report import (CAVEAT, INSTALL_TOOLS, config_counts, counts_text, history_cell, providers_cell, tool_cell,
+from .report import (CAVEAT, INCOMPLETE, INSTALL_TOOLS, config_cell, history_cell, providers_cell, tool_cell,
                      tools_sentence, version_cell)
 from .scan import RULES, credential_label
 from .tools import SEVERITIES
@@ -133,7 +133,7 @@ def _agent_detail(report: Report, a: Agent) -> str:
         else:
             body += f'<p class="tag">{label}</p><p class="soft small">No findings.</p>'
     summary = (f"<h3>{e(a.name)}</h3><span class=\"soft small\">{e(a.vendor)}</span>"
-               f"<span class=\"small\">{e(counts_text(config_counts(report, a), 'no config findings'))}</span>")
+               f"<span class=\"small\">{e(config_cell(report, a, 'no config findings'))}</span>")
     return f'<details id="{e(a.id)}"><summary>{summary}</summary>{body}</details>'
 
 
@@ -204,6 +204,9 @@ def render_html(report: Report, live: bool = False) -> str:
         + ("Reload the page to read again. " if live else "") + "Nothing on this page was sent anywhere.</p>",
         f'<p class="soft small">{e(tools_sentence(report.tools))}{e(_thin_sentence(report.tools))}</p>',
     ]
+    if report.incomplete:
+        parts.append(f'<h2>Not read</h2><p>{e(INCOMPLETE)}</p><ul>'
+                     + "".join(f"<li>{e(line)}</li>" for line in report.incomplete) + "</ul>")
     if report.agents:
         parts.append('<h2>The roll</h2><div class="scroll"><table><thead><tr><th>Agent</th><th>Version</th><th>Credential</th>'
                      '<th>Provider</th><th class="num">MCP</th><th>Config</th><th>History</th><th>Files</th></tr></thead><tbody>')
@@ -211,7 +214,7 @@ def render_html(report: Report, live: bool = False) -> str:
             parts.append(
                 f'<tr><td><a href="#{e(a.id)}">{e(a.name)}</a></td><td>{e(version_cell(a))}</td>'
                 f"<td>{e(credential_label(a))}</td><td>{e(providers_cell(a))}</td>"
-                f'<td class="num">{len(a.mcp_servers)}</td><td>{e(counts_text(config_counts(report, a), "no findings"))}</td>'
+                f'<td class="num">{len(a.mcp_servers)}</td><td>{e(config_cell(report, a))}</td>'
                 f"<td>{e(history_cell(a))}</td><td>{e(tool_cell(a, 'subtext'))}</td></tr>")
         parts.append("</tbody></table></div>")
         parts.append(f'<p class="soft small">{e(CAVEAT)} Config counts muster and shrapnel findings, History is blackbox on '

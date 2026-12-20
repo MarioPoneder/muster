@@ -130,6 +130,7 @@ class Report:
     findings: list[Finding] = field(default_factory=list)
     tools: dict[str, str] = field(default_factory=dict)     # tool -> version, or "not installed"
     notes: list[str] = field(default_factory=list)
+    incomplete: list[str] = field(default_factory=list)     # what could not be read, so is missing from this report
 
     def to_dict(self) -> dict:
         d = asdict(self)

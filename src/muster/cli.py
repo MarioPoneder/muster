@@ -93,7 +93,8 @@ def main(argv: list[str] | None = None) -> int:
     _common(roll)
     roll.add_argument("-v", "--verbose", action="store_true", help="show the evidence behind each row and every finding")
     roll.add_argument("--fail-on", choices=[s.value for s in Severity],
-                      help="exit with status 1 if a muster finding is at or above this severity")
+                      help="exit with status 1 if a muster finding is at or above this severity, and with "
+                           "status 2 if something could not be read, whatever was found")
 
     rep = sub.add_parser("report", help="write the report as HTML or JSON")
     _common(rep)
@@ -166,6 +167,8 @@ def main(argv: list[str] | None = None) -> int:
     sys.stdout.write(render_text(report, verbose=args.verbose))
     if args.fail_on:
         threshold = Severity(args.fail_on).rank
+        if report.incomplete:
+            return 2    # not everything was read. 0 and 1 are verdicts on a whole reading, and this is not one
         if any(f.severity.rank >= threshold for f in report.findings):
             return 1
     return 0

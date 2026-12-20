@@ -75,8 +75,11 @@ Mini-Agent   unknown  present (plain text)        MiniMax                       
 Deep Code    unknown  present (plain text)        DeepSeek                        0  1 medium                 -        -
 Cline        3.10.0   unknown                     not set                         0  no findings              -        -
 Goose        unknown  none found                  Anthropic                       1  2 medium                 -        clean
-Kiro         unknown  unknown                     Amazon (Kiro)                   0  no findings              -        -
+Kiro         unknown  unknown                     Amazon (Kiro)                   0  1 file not read          -        -
 Qwen Code    unknown  expired                     Alibaba (Qwen)                  0  1 low                    -        -
+
+Not read. This report is incomplete, and a clean row may not be a clean agent:
+  Kiro: ~/.kiro/settings/mcp.json could not be parsed, so what it sets is not in this report
 
 Findings
   medium   MU001  Deep Code: Credential in plain text under `env.API_KEY`  [~/.deepcode/settings.json]
@@ -106,6 +109,8 @@ still works.
 `muster --verbose` adds the evidence behind each row: what was found where, each credential's location and file mode, each provider and how muster knows it, each MCP server.
 
 Names and values come from files other programs wrote. Control characters (escape sequences, a line break inside a name), format characters (bidirectional overrides, zero-width characters, tag characters) and lone surrogates are spelled out, as `<U+001B>`, in the terminal, the page and the JSON. Letters are kept, look-alikes included. Output sent to a pipe or a file is UTF-8, on Windows too, unless `PYTHONIOENCODING` says otherwise.
+
+When something could not be read, the report says so under the table: a config file that does not parse, an agent whose folder may not be entered, one of the three tools raising, a session log blackbox could not read. The row of an agent with an unparsed file says `1 file not read` where it would have said `no findings`. With `--fail-on`, such a report exits 2.
 
 ## The columns
 
@@ -152,7 +157,7 @@ muster's own rules. shrapnel, blackbox and subtext keep theirs.
 | MU005 | high | The agent holds a credential and can act without asking (needs shrapnel) |
 | MU006 | medium | An MCP server is reached over plain HTTP |
 | MU007 | low | The installed version is behind the latest release (needs `--check-updates`) |
-| MU008 | info | A config file is present and could not be read |
+| MU008 | info | A config file is present and could not be read. It is also named under "Not read" in every report |
 
 ## Which agents
 
@@ -180,7 +185,7 @@ muster serve                   # the local page
 muster report -o roll.html     # the page as a file
 muster report --format json    # the data
 muster --home /mnt/laptop/home # read another home folder, such as a disk image, from any system
-muster --fail-on medium        # exit 1 on a muster finding at or above medium
+muster --fail-on medium        # exit 1 on a muster finding at or above medium, 2 if something could not be read
 muster rules                   # list the rules
 ```
 

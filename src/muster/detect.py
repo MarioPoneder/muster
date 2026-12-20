@@ -6,8 +6,10 @@ memory for their key names and expiry times; the values are never kept, printed 
 
 from __future__ import annotations
 
+import os
 import plistlib
 import re
+import stat
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
@@ -238,6 +240,38 @@ def _run_version(binary: str) -> str:
 
 
 # -- config: MCP servers, providers, keys in plain text ------------------------------------------------------------
+
+def _settled(path: Path) -> Path:
+    """The part of a registry path before the first glob character."""
+    for i, part in enumerate(path.parts):
+        if any(ch in part for ch in "*?["):
+            return Path(*path.parts[:i]) if i else path
+    return path
+
+
+def check_folders(ctx: Context, h: Harness) -> None:
+    """Raise PermissionError when a folder this agent keeps its files in is there and may not be listed.
+
+    Inside such a folder Python 3.11 to 3.13 raise from Path.exists(); 3.14 answers False instead, and the agent's
+    files would look absent, which is a clean row with nothing read. Listing the folder raises on every version.
+    """
+    specs = [*h.configs, *h.creds, *(folder for folder, _ in h.sessions)]
+    seen: set[Path] = set()
+    for spec in specs:
+        for path in ctx.expand(h, spec):
+            for folder in (_settled(path), _settled(path).parent):
+                if folder in seen or folder == ctx.home or ctx.home not in folder.parents:
+                    continue
+                seen.add(folder)
+                try:
+                    if not stat.S_ISDIR(os.stat(folder).st_mode):
+                        continue
+                    with os.scandir(folder):
+                        pass
+                except (FileNotFoundError, NotADirectoryError):
+                    continue
+                # PermissionError and any other OSError go up: the roll call names the agent as not read.
+
 
 def read_configs(ctx: Context, h: Harness) -> tuple[dict[Path, dict], list[str]]:
     """(parsed config by path, files that exist and could not be parsed)."""
