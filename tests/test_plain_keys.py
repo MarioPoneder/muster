@@ -119,3 +119,57 @@ def test_a_default_that_is_a_real_key_is_reported(tmp_path: Path):
                                "env": {"OPENAI_API_KEY": "${OPENAI_API_KEY:-" + SK + "}"}}}}))
     report = run(Context(home=home, environ={}, platform="linux", use_keychain=False), OFF)
     assert [f.rule for f in report.findings] == ["MU001"]
+
+
+# What a review found: each of these was reported before the finding was narrowed, and holds a credential.
+STILL_A_CREDENTIAL = [
+    ("DB_CREDENTIALS_URL", "postgres://admin:FAKEfakeFAKE1234@db.example/x"),     # the password is in the URL
+    ("DB_PASSWORD_URI", "mongodb://root:FAKEfakeFAKE1234@db.example:27017/admin"),
+    ("token_url", "redis://:FAKEfakeFAKE1234@cache.example:6379/0"),
+    ("token_url", "wss://FAKEfakeFAKEfake1234@stream.example/v1"),                # a token where the user goes
+    ("tokenEndpoint", "grpc://api.example/v1?api_key=FAKEfakeFAKE1234"),
+    ("credentials_store", "postgres://admin:FAKEfakeFAKE1234@db.example/x"),     # under any name about a secret
+    ("token_url", "a-made-up-value-0008"),                                        # not a URL at all
+    ("password", "../FAKEfakeFAKEfake1234"),                                      # a password may start with dots
+    ("PASSWORD", "C:\\fakepass12345"),                                            # or look like a drive
+    ("password", "..\\FAKEfakeFAKEfake1234"),
+    ("password", "\\\\FAKEfakeFAKEfake1234"),
+    ("password", ".\\FAKEfakeFAKEfake1234"),
+    ("password", "C:/FAKE$fake!FAKE.fake1234"),                                   # marks no file name has
+    ("authorizationType", "Bearer " + SK),                                        # a known shape inside the value
+]
+# And these still say where a credential is, without holding it.
+STILL_A_POINTER = [
+    ("DB_CREDENTIALS_URL", "postgres://db.example:5432/agents"),
+    ("DB_CREDENTIALS_URL", "postgres://admin@db.example/agents"),                 # a user and no password
+    ("DB_PASSWORD_URI", "postgres://admin:${DB_PASSWORD}@db.example/agents"),     # the password is a variable
+    ("token_url", "wss://auth.example/oauth/token"),
+    ("password", "C:\\Users\\someone\\secrets\\db-password.txt"),
+    ("password", "..\\state\\password.txt"),
+    ("PASSWORD", "../secrets/db-password.txt"),
+    ("password", "\\\\fileserver\\keys\\agent.pem"),
+    ("apiKey", "C:\\ProgramData\\agent\\keys"),                                   # a folder Windows has
+]
+
+
+@pytest.mark.parametrize("key, value", STILL_A_CREDENTIAL)
+def test_a_credential_in_a_url_or_behind_a_path_prefix_is_still_reported(key, value):
+    assert looks_like_inline_secret(key, value)        # it was reported before
+    assert is_plain_credential(key, value)
+
+
+@pytest.mark.parametrize("key, value", STILL_A_POINTER)
+def test_a_url_or_a_path_with_no_credential_in_it_is_not_reported(key, value):
+    assert not is_plain_credential(key, value)
+
+
+def test_a_password_in_a_database_url_is_a_finding_end_to_end(tmp_path: Path):
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    (home / ".claude" / "settings.json").write_text(json.dumps({
+        "env": {"DB_CREDENTIALS_URL": "postgres://admin:FAKEfakeFAKE1234@db.example/x",
+                "DB_PASSWORD_URI": "mongodb://root:FAKEfakeFAKE1234@db.example/admin"},
+        "password": "../FAKEfakeFAKEfake1234"}))
+    report = run(Context(home=home, environ={}, platform="linux", use_keychain=False), OFF)
+    assert [f.rule for f in report.findings] == ["MU001"] * 3
+    assert "FAKEfake" not in json.dumps(report.to_dict())

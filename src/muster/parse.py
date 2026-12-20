@@ -959,22 +959,58 @@ _REFERENCE = re.compile(
     r"|\$?\{\{ ?[A-Za-z_][A-Za-z0-9_.]* ?\}\}"                # {{ name }}, ${{ secrets.NAME }}
     r"|(?:op|vault)://[A-Za-z0-9_.\-/@#%+]+"                  # a secret manager reference
     r")$")
-# A value that is a time or a place on disk, whatever the key is called. Unix paths and URLs were left out before.
-_NOT_A_SECRET_VALUE = re.compile(r"^\d{4}-\d\d-\d\d([T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)?)?$"
-                                 r"|^[A-Za-z]:[\\/]|^\\\\|^\.\.[\\/]|^\.\\")
+# A value that is a time, whatever the key is called.
+_A_DATE = re.compile(r"^\d{4}-\d\d-\d\d([T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)?)?$")
+# A value that is a place on disk, whatever the key is called. Unix paths and web addresses were left out before.
+# A password may start with `../` or `C:\` too, so the start alone does not make a path: the value must be made
+# of what file names are made of, and either end in a file extension or sit in a folder every Windows has. In
+# doubt it is reported.
+_PATH_START = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\|\.\.[\\/]|\.\\)")
+_PATH_REST = re.compile(r"^[\w .()\-]+(?:[\\/][\w .()\-]+)*[\\/]?$")
+_FILE_EXTENSION = re.compile(r"[\w)\-]\.[A-Za-z][A-Za-z0-9]{0,4}$")
+_WINDOWS_FOLDER = re.compile(r"^[A-Za-z]:[\\/](?:Users|Program Files(?: \(x86\))?|ProgramData|Windows)(?:[\\/]|$)",
+                             re.IGNORECASE)
+# A key that says where a credential is fetched from. Its value is an address, or the key was misread.
+_ADDRESS_KEY = re.compile(r"(url|uri|endpoint)$", re.IGNORECASE)
+_ADDRESS = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]{0,30}://(.+)$", re.DOTALL)
+
+
+def _is_a_path(value: str) -> bool:
+    """True when a value plainly names a file or a folder, and so is not a credential itself."""
+    start = _PATH_START.match(value)
+    if not start or not _PATH_REST.match(value[start.end():]):
+        return False
+    return bool(_FILE_EXTENSION.search(value.rstrip("\\/")) or _WINDOWS_FOLDER.match(value))
+
+
+def _address_holds_a_credential(value: str) -> bool:
+    """True when an address carries a credential: `postgres://admin:PASSWORD@db/x`, a key in its query, or
+    something that is not a pointer where the user's name goes."""
+    address = _ADDRESS.match(value)
+    if not address:
+        return False
+    if url_has_secret(value):
+        return True
+    login = _userinfo(address.group(1))
+    return bool(login and ":" not in login[0] and len(login[0]) >= 12 and not is_pointer(login[0]))
 
 
 def is_plain_credential(key: str, value: object) -> bool:
     """True when a config entry is a credential in plain text that MU001 should report.
 
-    It is never wider than `looks_like_inline_secret`. A value in a known token shape is reported under any key.
+    It is never wider than `looks_like_inline_secret`. A value with a known token shape in it is reported under
+    any key, and so is an address with a credential in it.
     """
     if not looks_like_inline_secret(key, value):
         return False
     v = str(value).strip()
-    if SECRET_VALUE.match(v):
+    if SECRET_VALUE.match(v) or SECRET_INSIDE.search(v) or _address_holds_a_credential(v):
         return True
-    return not (_REFERENCE.match(v) or _NOT_A_SECRET_VALUE.match(v) or _ABOUT_A_SECRET.search(key))
+    if _REFERENCE.match(v) or _A_DATE.match(v) or _is_a_path(v):
+        return False
+    if _ADDRESS_KEY.search(key) and not _ADDRESS.match(v):
+        return True                 # `token_url` with no address under it: the name does not excuse the value
+    return not _ABOUT_A_SECRET.search(key)
 
 
 def strip_jsonc(text: str) -> str:
