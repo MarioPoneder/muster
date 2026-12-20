@@ -27,6 +27,7 @@ Version 0.1.0.
 | Their credential and session paths are right | The same pages, which often do not say. Each agent's note lists what was left to memory | Weak where the note says so |
 | Roo Code and Zed paths are right | Memory. Their docs name the file and not its folder | Weak |
 | No secret value reaches a report | Twelve planted secrets in the test home, checked against text, HTML and JSON output. 60 command lines and URLs with a value that must stay hidden, and a comparison with the scrubber of version 0.1.0 over 60,000 made-up command lines (`tests/test_mcp_secrets.py`) | Good for the shapes we planted. See limits 5 and 6 |
+| A name or value in a config file cannot steer the terminal, forge a line or stop a report | Names holding escape sequences, line breaks, bidirectional controls and a lone surrogate, checked against text, HTML and JSON output (`tests/test_untrusted_text.py`) | Good for control and format characters, on Linux and Windows. Letters that show nothing (Hangul fillers, variation selectors) and look-alike letters are kept, and it says nothing about misleading words |
 | The local page cannot be reached or scripted from outside | Tests for the token, the Host check, read-only methods and the content policy | Fair. No outside review yet |
 | It works on macOS | Path logic only, with a faked keychain and application bundle | Weak. Version 0.1.0 was built and run on Linux |
 | It works on Windows | Nothing | Untested |

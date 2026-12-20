@@ -105,6 +105,8 @@ still works.
 
 `muster --verbose` adds the evidence behind each row: what was found where, each credential's location and file mode, each provider and how muster knows it, each MCP server.
 
+Names and values come from files other programs wrote. Control characters (escape sequences, a line break inside a name), format characters (bidirectional overrides, zero-width characters, tag characters) and lone surrogates are spelled out, as `<U+001B>`, in the terminal, the page and the JSON. Letters are kept, look-alikes included. Output sent to a pipe or a file is UTF-8, on Windows too, unless `PYTHONIOENCODING` says otherwise.
+
 ## The columns
 
 | Column | Where it comes from |

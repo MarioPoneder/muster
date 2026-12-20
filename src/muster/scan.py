@@ -13,6 +13,7 @@ from .context import Context
 from .model import CRED_EXPIRED, CRED_PRESENT, Agent, Finding, McpServer, Report, Severity
 from .parse import host_of, is_local_host, scrub_text
 from .registry import HARNESSES, Harness
+from .text import clean
 
 RULES = {
     "MU001": "A credential sits in plain text in a config file",
@@ -253,13 +254,15 @@ def run(ctx: Context, opts: Options | None = None, progress: Progress | None = N
                  + ", ".join(f"{name} {seconds:.1f}" for name, seconds in spent) + ")")
 
     findings.sort(key=lambda f: (-f.severity.rank, f.rule, f.agent, f.title))
-    return Report(
+    # Names, paths, values and the other tools' findings are text someone else wrote. From here on the report
+    # holds no control or format character, so the terminal, the page and the JSON are all safe to show.
+    return clean(Report(
         tool_version=__version__,
         generated_at=(opts.now or datetime.now(timezone.utc)).replace(microsecond=0).isoformat(),
         host=platform.system(),
         project=ctx.project.name if ctx.project else None,
         agents=agents, not_found=not_found, findings=findings, tools=versions, notes=notes,
-    )
+    ))
 
 
 def credential_label(agent: Agent) -> str:
