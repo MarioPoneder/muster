@@ -16,6 +16,7 @@ from .model import Severity
 from .page import render_html
 from .report import render_text
 from .scan import RULES, Options, run
+from .text import prepare_streams
 
 
 class _Ticker:
@@ -107,6 +108,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("rules", help="list muster's own rules")
     sub.add_parser("agents", help="list every agent muster looks for")
 
+    prepare_streams()
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv or (argv[0].startswith("-") and argv[0] not in ("-h", "--help", "--version")):
         argv = ["roll"] + argv
@@ -155,7 +157,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "report":
         text = render_html(report) if args.format == "html" else json.dumps(report.to_dict(), indent=2) + "\n"
         if args.output:
-            args.output.write_text(text, encoding="utf-8")
+            args.output.write_text(text, encoding="utf-8", errors="backslashreplace")
             print(f"Wrote {args.output} ({len(report.agents)} agents, {len(report.findings)} findings)", file=sys.stderr)
         else:
             sys.stdout.write(text)

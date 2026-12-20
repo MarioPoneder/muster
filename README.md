@@ -105,6 +105,8 @@ still works.
 
 `muster --verbose` adds the evidence behind each row: what was found where, each credential's location and file mode, each provider and how muster knows it, each MCP server.
 
+Names and values come from files other programs wrote. Control characters (escape sequences, a line break inside a name), format characters (bidirectional overrides, zero-width characters, tag characters) and lone surrogates are spelled out, as `<U+001B>`, in the terminal, the page and the JSON. Letters are kept, look-alikes included. Output sent to a pipe or a file is UTF-8, on Windows too, unless `PYTHONIOENCODING` says otherwise.
+
 ## The columns
 
 | Column | Where it comes from |
@@ -131,6 +133,7 @@ A security tool that opens a web server owes you an account of it:
 - Nothing is shown without a random token, made new at every start. The token moves from the address into an `HttpOnly`, `SameSite=Strict` cookie on first load.
 - It answers only when the `Host` header is this machine and this port, which stops DNS rebinding.
 - It answers `GET` and `HEAD`. There is no action that changes anything.
+- What another page loads from it in the background (an image, a script, a frame, a fetch) is refused, even with the cookie, in browsers that say who asked, as current ones do. A cookie belongs to a host and not to a port, so a page served from another port of this machine carries it. Following a link to the page is answered as before.
 - The page has no script at all. Its content security policy is `default-src 'none'` plus its own stylesheet, named by hash.
 - Everything shown is escaped. Session logs, MCP server names and config values are text other programs wrote, and the page treats them that way.
 

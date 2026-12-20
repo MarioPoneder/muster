@@ -27,6 +27,7 @@ Version 0.1.0.
 | Their credential and session paths are right | The same pages, which often do not say. Each agent's note lists what was left to memory | Weak where the note says so |
 | Roo Code and Zed paths are right | Memory. Their docs name the file and not its folder | Weak |
 | No secret value reaches a report | Twelve planted secrets in the test home, checked against text, HTML and JSON output. 60 command lines and URLs with a value that must stay hidden, and a comparison with the scrubber of version 0.1.0 over 60,000 made-up command lines (`tests/test_mcp_secrets.py`) | Good for the shapes we planted. See limits 5 and 6 |
+| A name or value in a config file cannot steer the terminal, forge a line or stop a report | Names holding escape sequences, line breaks, bidirectional controls and a lone surrogate, checked against text, HTML and JSON output (`tests/test_untrusted_text.py`) | Good for control and format characters, on Linux and Windows. Letters that show nothing (Hangul fillers, variation selectors) and look-alike letters are kept, and it says nothing about misleading words |
 | The local page cannot be reached or scripted from outside | Tests for the token, the Host check, read-only methods and the content policy | Fair. No outside review yet |
 | It works on macOS | Path logic only, with a faked keychain and application bundle | Weak. Version 0.1.0 was built and run on Linux |
 | It works on Windows | Nothing | Untested |
@@ -53,6 +54,7 @@ Version 0.1.0.
 - A variable set in a shell profile and not in the shell muster runs from is not seen.
 - MU005 needs shrapnel, and only fires for the agents shrapnel reads.
 - For agents blackbox cannot read, the History column is a count of session files. Nothing in them is analysed.
+- Findings from blackbox show the home folder as ~, as muster shows its own paths. A home folder that a log spells some other way is shown as the log has it: the original home folder of a disk read with `--home`, or the path through a link to it. Where blackbox cut a title inside the home folder, what is left of it is shown as it is.
 - The session count is a count of files. Sub-agent transcripts count as files, so it can exceed the number of sessions.
 - Crush now keeps its settings in `crushrc`, a command file muster does not parse. Only the older `crush.json` is read.
 - OpenClaw's config is JSON5. muster reads it when it is also valid JSON with comments, and reports it unread otherwise.

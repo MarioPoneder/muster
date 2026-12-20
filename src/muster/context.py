@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Callable
 
@@ -104,3 +106,33 @@ class Context:
             return "~/" + Path(path).relative_to(self.home).as_posix()
         except ValueError:
             return str(path)
+
+    def show_text(self, text: str) -> str:
+        """Free text, such as the title of a blackbox finding, with the home folder shown as ~, as show() shows a
+        path. blackbox leaves this to its own report, so the findings muster takes from it name full paths."""
+        pattern = _home_pattern(str(self.home))
+        return pattern.sub("~", text) if pattern and isinstance(text, str) else text
+
+
+_SEP = r"[\\/]+"
+
+
+@lru_cache(maxsize=8)
+def _home_pattern(home: str) -> re.Pattern | None:
+    """The home folder however a log spells it: either slash, a backslash doubled in JSON, and a Windows drive as
+    C:, /c/ (Git Bash) or /mnt/c/ (WSL), in either case. It ends where the folder name ends, so that alice-old,
+    alice2 and alice.bak are not taken for alice, and a full stop after it is not taken for part of it."""
+    parts = [part for part in re.split(_SEP, home) if part]
+    end = r"(?![\w-]|\.[\w-])"
+    drive = re.fullmatch(r"([A-Za-z]):", parts[0]) if parts else None
+    if drive:
+        if len(parts) < 2:
+            return None                                 # a bare drive is not a home folder worth hiding
+        letter = drive.group(1)
+        head = rf"(?:(?<![A-Za-z0-9]){letter}:{_SEP}|(?<![\w.~\\/-])/(?:mnt/)?{letter}/+)"
+        return re.compile(head + _SEP.join(map(re.escape, parts[1:])) + end, re.IGNORECASE)
+    if not parts:
+        return None                                     # the root
+    share = home.startswith(("\\\\", "//"))             # a home folder on a network share
+    return re.compile(r"(?<![\w.~\\/-])[\\/]+" + _SEP.join(map(re.escape, parts)) + end,
+                      re.IGNORECASE if share else 0)
