@@ -264,9 +264,15 @@ def find_plain_keys(ctx: Context, parsed: dict[Path, dict], skip_mcp: bool) -> l
         for keys, value in walk(data):
             if skip_mcp and _in_mcp(keys):
                 continue
-            if looks_like_inline_secret(_last_key(keys), value):
-                found.append((ctx.show(path), dotted(keys)))
+            if looks_like_inline_secret(_last_key(keys), value) or (
+                    len(keys) == 1 and keys[0] in _PROVIDER_FIELDS and isinstance(value, str) and _key_shape_in(value)):
+                found.append((ctx.show(path), _key_path(keys)))
     return found
+
+
+def _key_path(keys: tuple[str, ...]) -> str:
+    """A key path as it may be shown. A table can be named by a key someone pasted there, so each part is checked."""
+    return dotted(tuple(k if k.startswith("[") else _provider_name(k) for k in keys))
 
 
 def provider_for_host(host: str) -> str:
@@ -278,6 +284,51 @@ def provider_for_host(host: str) -> str:
     return host
 
 
+# A long run of letters and digits with both in it, as a key is. Its own pattern, so that this check does not depend
+# on where other changes keep theirs.
+_KEYISH = re.compile(r"(?=[A-Za-z0-9_\-]*\d)(?=[A-Za-z0-9_\-]*[A-Za-z])[A-Za-z0-9_\-]{32,}")
+_RUN = re.compile(r"[A-Za-z0-9_\-]{32,}")        # the same run wherever it stands: `openai.0123...`, `[0123...]`
+# Two shapes that are long, have a digit in them, and are names all the same. Only these two are let through.
+_UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+_SLUG = re.compile(r"[a-z]{2,20}(?:-(?:[a-z]{2,20}|v?\d{1,3})){1,15}")
+_PROVIDER_FIELDS = ("model_provider", "GOOSE_PROVIDER", "provider", "model")   # top-level fields that name a provider
+
+
+def _is_a_slug(name: str) -> bool:
+    """`my-company-internal-llm-gateway-v2-prod`: lower-case words joined by hyphens. A number may stand among
+    them as a word of its own (`2`, `v2`), at most twice. Every longer word has a vowel in it, and at least half
+    of the words are four letters or more, as words are and the groups of a key are not."""
+    if not _SLUG.fullmatch(name):
+        return False
+    parts = name.split("-")
+    words = [w for w in parts if not w[-1].isdigit()]
+    full = [w for w in words if len(w) >= 4 and re.search(r"[aeiouy]", w)]
+    return (len(parts) - len(words) <= 2 and len(words) >= 3 and 2 * len(full) >= len(words)
+            and all(re.search(r"[aeiouy]", w) for w in words if len(w) > 4))
+
+
+def _key_shape_in(text: str) -> bool:
+    """True when a known token shape stands anywhere in the text, at its start or after a mark or a space:
+    `openai.sk-...`, `(sk-...)`, `openai@sk-...`. After a letter or a digit it is part of a word (`task-...`)."""
+    from .parse import SECRET_VALUE     # imported here, where it is used: parse holds it in every version of muster
+    return bool(re.search(r"(?<![A-Za-z0-9])(?:" + SECRET_VALUE.pattern.lstrip("^") + ")", text))
+
+
+def _provider_name(name: str) -> str:
+    """A provider name, a key name of a login file, or a part of a key path, as it may be shown. When a known token
+    shape (`Bearer sk-...` included) or a long run of letters and digits stands anywhere in it, it is a key someone
+    put in the wrong place, and it is not shown."""
+    from .parse import SECRET_VALUE
+    words = re.split(r"[\s:=,;\"'/]+", name.strip())
+    if any(SECRET_VALUE.match(w) for w in words if w):
+        return "<redacted>"
+    if _UUID.fullmatch(name.strip()) or _is_a_slug(name.strip()):
+        return name
+    if _key_shape_in(name) or any(_KEYISH.fullmatch(run) for run in _RUN.findall(name)):
+        return "<redacted>"
+    return name
+
+
 def find_providers(ctx: Context, h: Harness, parsed: dict[Path, dict], cred_keys: dict[str, list[str]]) -> list[Provider]:
     found: list[Provider] = []
     default = h.provider
@@ -285,6 +336,7 @@ def find_providers(ctx: Context, h: Harness, parsed: dict[Path, dict], cred_keys
     def add(name: str, endpoint: str, basis: str, source: str) -> None:
         if not name:
             return
+        name = _provider_name(name)
         for p in found:
             if p.name == name and (not endpoint or p.endpoint == endpoint):
                 return
@@ -308,14 +360,15 @@ def find_providers(ctx: Context, h: Harness, parsed: dict[Path, dict], cred_keys
                 continue
             scheme, host = host_of(value)
             if host:
-                add(provider_for_host(host), f"{scheme}://{host}", "config", f"{shown} ({dotted(keys)})")
+                add(provider_for_host(host), f"{scheme}://{host}", "config", f"{shown} ({_key_path(keys)})")
         for key in ("model_provider", "GOOSE_PROVIDER", "provider"):
             if isinstance(data.get(key), str) and data[key].strip():
                 add(PROVIDER_IDS.get(data[key].strip().lower(), data[key].strip()), "", "config", f"{shown} ({key})")
         for key in ("provider", "providers"):
             if isinstance(data.get(key), dict):
                 for name in data[key]:
-                    add(PROVIDER_IDS.get(str(name).lower(), str(name)), "", "config", f"{shown} ({key}.{name})")
+                    add(PROVIDER_IDS.get(str(name).lower(), str(name)), "", "config",
+                        f"{shown} ({key}.{_provider_name(str(name))})")
         model = data.get("model")
         if isinstance(model, str) and "/" in model and model.split("/", 1)[0].lower() in PROVIDER_IDS:
             add(PROVIDER_IDS[model.split("/", 1)[0].lower()], "", "config", f"{shown} (model)")
@@ -382,7 +435,8 @@ def _file_credential(ctx: Context, path: Path, now: datetime) -> tuple[Credentia
             first = min(expiries)
             cred.expires = first.replace(microsecond=0).isoformat()
             cred.expired = first < now
-        cred.detail = "keys: " + ", ".join(keys[:6]) + (" ..." if len(keys) > 6 else "") if keys else "empty"
+        shown = [_provider_name(k) for k in keys[:6]]       # a key name can be a key someone pasted there
+        cred.detail = "keys: " + ", ".join(shown) + (" ..." if len(keys) > 6 else "") if keys else "empty"
     else:
         cred.detail = "not parsed"
     return cred, keys
