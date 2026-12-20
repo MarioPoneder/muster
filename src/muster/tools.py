@@ -55,7 +55,8 @@ def run_shrapnel(ctx: Context) -> tuple[dict[str, ToolResult], dict[str, object]
     except Exception as exc:  # noqa: BLE001
         return {}, {}, [f"shrapnel failed: {type(exc).__name__}"], []
     # Newer versions of shrapnel list the config files they could not parse. Older ones have no such list.
-    unread = [str(getattr(u, "path", "")) for u in getattr(report, "unreadable", None) or []]
+    # A path is shown as muster shows its own, with ~ and forward slashes on every system.
+    unread = [ctx.show(path) if path else "" for path in (str(getattr(u, "path", "") or "") for u in getattr(report, "unreadable", None) or [])]
     profiles = {a.agent: a for a in report.agents}
     per: dict[str, list[dict]] = {name: [] for name in profiles}
     for f in report.findings:
