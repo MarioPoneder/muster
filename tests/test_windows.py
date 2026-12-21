@@ -227,6 +227,22 @@ def test_an_empty_windows_folder_in_another_home_does_not_silence_mu002(tmp_path
     assert [f.rule for f in report.findings if f.rule == "MU002"] == ([] if WINDOWS else ["MU002"])
 
 
+def test_an_empty_macos_folder_in_another_home_does_not_hide_its_agents(tmp_path):
+    """Found in review: `mkdir -p "Library/Application Support"` in a home read with --home made it a macOS one, so
+    Claude Desktop under ~/.config was not found, nor its MU001, and `--fail-on` passed."""
+    home = tmp_path / "home"
+    (home / "Library" / "Application Support").mkdir(parents=True)
+    (home / ".config" / "Claude").mkdir(parents=True)
+    (home / ".config" / "Claude" / "claude_desktop_config.json").write_text(json.dumps(
+        {"mcpServers": {"db": {"command": "srv", "args": ["--token", "made-up-token-value-000"]}}}))
+    ctx = Context.from_env(home=home)
+    assert ctx.platform == "linux"                      # an empty folder is not a layout
+    assert ctx.appdata == ctx.home / ".config"
+    report = run(ctx, OFF)
+    assert [s.name for s in agent(report, "Claude Desktop").mcp_servers] == ["db"]
+    assert [f.agent for f in report.findings if f.rule == "MU001"] == ["Claude Desktop"]
+
+
 def test_a_windows_layout_in_another_home_still_has_its_file_modes_read(tmp_path):
     """The layout says where files are. The system muster runs on says whether a file has a mode."""
     home = tmp_path / "home"

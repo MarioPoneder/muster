@@ -61,10 +61,10 @@ class Context:
         if home is not None:
             # A home folder that is not yours: read its files, and leave this shell and this keychain out of it.
             # It may come from another system, such as a disk image, so its own layout says which one. An empty
-            # folder says nothing: it takes something in it to read this home the way Windows lays one out.
+            # folder says nothing: it takes something in it to read this home the way Windows or macOS lays one out.
             if _has_entries(home / "AppData" / "Roaming"):
                 platform = "win32"
-            elif (home / "Library" / "Application Support").is_dir():
+            elif _has_entries(home / "Library" / "Application Support"):
                 platform = "darwin"
             else:
                 platform = "linux"
